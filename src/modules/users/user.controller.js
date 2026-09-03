@@ -10,19 +10,33 @@ import {
   searchUsers,
 } from "./user.service.js";
 
+const CREATE_ALLOWED_FIELDS = [
+  "fullname",
+  "fullnameLower",
+  "username",
+  "email",
+  "phone",
+  "location",
+];
+
 export async function createUserController(
   req,
   res,
   next,
 ) {
   try {
-    /*
-     * The UID must come from the authenticated Firebase
-     * user rather than blindly trusting the request body.
-     */
+    const body = {};
+
+    for (const field of CREATE_ALLOWED_FIELDS) {
+      if (req.body[field] !== undefined) {
+        body[field] = req.body[field];
+      }
+    }
+
     const data = {
-      ...req.body,
+      ...body,
       uid: req.user.uid,
+      role: "consumer",
     };
 
     const user = await createUser(data);

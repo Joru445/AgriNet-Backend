@@ -6,6 +6,7 @@ export async function updateUserStatus(uid, status, requesterUid) {
   if (!uid) {
     const error = new Error("User UID is required.");
     error.statusCode = 400;
+    error.expose = true;
     throw error;
   }
 
@@ -14,12 +15,14 @@ export async function updateUserStatus(uid, status, requesterUid) {
       "You cannot change your own account status.",
     );
     error.statusCode = 400;
+    error.expose = true;
     throw error;
   }
 
   if (!ALLOWED_STATUSES.includes(status)) {
     const error = new Error("Invalid user status.");
     error.statusCode = 400;
+    error.expose = true;
     throw error;
   }
 
@@ -30,6 +33,7 @@ export async function updateUserStatus(uid, status, requesterUid) {
   if (!userSnapshot.exists) {
     const error = new Error("User not found.");
     error.statusCode = 404;
+    error.expose = true;
     throw error;
   }
 

@@ -3,11 +3,17 @@ import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 
+import { env } from "./config/env.js";
+
 import healthRoutes from "./modules/health/health.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 
 import adminRoutes from "./modules/admin/admin.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
+import productRoutes from "./modules/products/product.routes.js";
+import inquiryRoutes from "./modules/inquiries/inquiry.routes.js";
+import conversationRoutes from "./modules/conversations/conversation.routes.js";
+import messageRoutes from "./modules/messages/message.routes.js";
 
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
@@ -15,10 +21,29 @@ import { errorHandler } from "./middleware/error.middleware.js";
 const app = express();
 
 app.use(helmet());
-app.use(cors());
+
+const corsOptions = {
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+};
+
+if (env.cors.origins.length > 0) {
+  corsOptions.origin = (origin, callback) => {
+    if (!origin || env.cors.origins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error("Not allowed by CORS"));
+    }
+  };
+} else {
+  corsOptions.origin = false;
+}
+
+app.use(cors(corsOptions));
 app.use(express.json());
 
-if (process.env.NODE_ENV === "development") {
+if (env.nodeEnv === "development") {
   app.use(morgan("dev"));
 }
 
@@ -27,6 +52,10 @@ app.use("/api/auth", authRoutes);
 
 app.use("/api/admin", adminRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/products", productRoutes);
+app.use("/api/inquiries", inquiryRoutes);
+app.use("/api/conversations", conversationRoutes);
+app.use("/api/messages", messageRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

@@ -19,6 +19,9 @@ const PROFILE_FIELDS = [
 function createError(message, statusCode) {
   const error = new Error(message);
   error.statusCode = statusCode;
+  if (statusCode < 500) {
+    error.expose = true;
+  }
   return error;
 }
 

@@ -81,6 +81,7 @@ router.get(
 router.post(
   "/",
   authenticate,
+  requireActiveAccount,
   createUserController,
 );
 
