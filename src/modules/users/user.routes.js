@@ -1,0 +1,110 @@
+import { Router } from "express";
+
+import { authenticate } from "../../middleware/auth.middleware.js";
+import {
+  requireActiveAccount,
+  requireRole,
+  requireSelf,
+} from "../../middleware/authorization.middleware.js";
+
+import {
+  createUserController,
+  getUsersController,
+  getUserProfileController,
+  updateUserController,
+  updateUserRoleController,
+  updateUserStatusController,
+  updateManagedUserController,
+  deleteUserProfileController,
+  searchUsersController,
+} from "./user.controller.js";
+
+const router = Router();
+
+/*
+ * ============================================================
+ * ADMIN
+ * ============================================================
+ */
+
+router.get(
+  "/",
+  authenticate,
+  requireActiveAccount,
+  requireRole("admin"),
+  getUsersController,
+);
+
+router.patch(
+  "/:uid/role",
+  authenticate,
+  requireActiveAccount,
+  requireRole("admin"),
+  updateUserRoleController,
+);
+
+router.patch(
+  "/:uid/status",
+  authenticate,
+  requireActiveAccount,
+  requireRole("admin"),
+  updateUserStatusController,
+);
+
+router.patch(
+  "/:uid/managed",
+  authenticate,
+  requireActiveAccount,
+  requireRole("admin"),
+  updateManagedUserController,
+);
+
+/*
+ * ============================================================
+ * SEARCH
+ * ============================================================
+ */
+
+router.get(
+  "/search",
+  authenticate,
+  requireActiveAccount,
+  searchUsersController,
+);
+
+/*
+ * ============================================================
+ * USER
+ * ============================================================
+ */
+
+router.post(
+  "/",
+  authenticate,
+  createUserController,
+);
+
+router.get(
+  "/:uid",
+  authenticate,
+  requireActiveAccount,
+  getUserProfileController,
+);
+
+router.patch(
+  "/:uid",
+  authenticate,
+  requireActiveAccount,
+  requireSelf,
+  updateUserController,
+);
+
+router.delete(
+  "/:uid",
+  authenticate,
+  requireActiveAccount,
+  requireSelf,
+  deleteUserProfileController,
+);
+
+export default router;

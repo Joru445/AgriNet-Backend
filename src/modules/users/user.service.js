@@ -1,0 +1,521 @@
+import { db } from "../../config/firebase.js";
+
+const USER_PAGE_SIZE = 100;
+
+const ALLOWED_ROLES = ["consumer", "farmer", "admin"];
+const ALLOWED_STATUSES = ["active", "suspended"];
+
+const PROFILE_FIELDS = [
+  "fullname",
+  "fullnameLower",
+  "username",
+  "phone",
+  "bio",
+  "location",
+  "profilePicture",
+  "profilePictureId",
+];
+
+function createError(message, statusCode) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
+function removeUndefined(data) {
+  return Object.fromEntries(
+    Object.entries(data).filter(([, value]) => value !== undefined),
+  );
+}
+
+/*
+ * ============================================================
+ * CREATE USER
+ * ============================================================
+ */
+
+export async function createUser(data) {
+  if (!data?.uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  const userRef = db.collection("users").doc(data.uid);
+
+  const existingUser = await userRef.get();
+
+  if (existingUser.exists) {
+    throw createError("User profile already exists.", 409);
+  }
+
+  const userData = {
+    uid: data.uid,
+
+    fullname: data.fullname || "",
+    fullnameLower: data.fullnameLower || "",
+    username: data.username || "",
+    email: data.email || "",
+    role: data.role,
+
+    profilePicture: "",
+    profilePictureId: "",
+
+    phone: data.phone || "",
+    bio: "",
+
+    location: data.location || null,
+
+    status: "active",
+
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  if (!ALLOWED_ROLES.includes(userData.role)) {
+    throw createError("Invalid user role.", 400);
+  }
+
+  await userRef.set(userData);
+
+  return {
+    uid: data.uid,
+    ...userData,
+  };
+}
+
+/*
+ * ============================================================
+ * GET USERS
+ * ============================================================
+ */
+
+export async function getUsers() {
+  const snapshot = await db
+    .collection("users")
+    .orderBy("createdAt", "desc")
+    .limit(USER_PAGE_SIZE)
+    .get();
+
+  return snapshot.docs.map((userDoc) => ({
+    uid: userDoc.id,
+    ...userDoc.data(),
+  }));
+}
+
+/*
+ * ============================================================
+ * GET USER PROFILE
+ * ============================================================
+ */
+
+export async function getUserProfile(uid) {
+  if (!uid || typeof uid !== "string") {
+    throw createError("Invalid user UID.", 400);
+  }
+
+  const userSnapshot = await db
+    .collection("users")
+    .doc(uid)
+    .get();
+
+  /*
+   * Preserve your existing fallback:
+   * if users/{uid} doesn't exist, check farmers/{uid}.
+   */
+
+  if (!userSnapshot.exists) {
+    const farmerSnapshot = await db
+      .collection("farmers")
+      .doc(uid)
+      .get();
+
+    if (!farmerSnapshot.exists) {
+      return null;
+    }
+
+    const farmerData = farmerSnapshot.data();
+
+    return {
+      uid: farmerSnapshot.id,
+      ...farmerData,
+      role: farmerData.role || "farmer",
+      verified: farmerData.verified === true,
+    };
+  }
+
+  const data = userSnapshot.data();
+
+  let profilePicture = data.profilePicture || "";
+  let profilePictureId = data.profilePictureId || "";
+  let verified = data.verified === true;
+
+  /*
+   * Preserve existing farmer enrichment.
+   */
+
+  if (data.role === "farmer" || !profilePicture) {
+    try {
+      const farmerSnapshot = await db
+        .collection("farmers")
+        .doc(uid)
+        .get();
+
+      if (farmerSnapshot.exists) {
+        const farmerData = farmerSnapshot.data();
+
+        if (farmerData.verified === true) {
+          verified = true;
+        }
+
+        if (!profilePicture && farmerData.profilePicture) {
+          profilePicture = farmerData.profilePicture;
+        }
+
+        if (
+          !profilePictureId &&
+          farmerData.profilePictureId
+        ) {
+          profilePictureId = farmerData.profilePictureId;
+        }
+      }
+    } catch (error) {
+      console.error(
+        `Failed to enrich farmer profile ${uid}:`,
+        error,
+      );
+    }
+  }
+
+  return {
+    uid: userSnapshot.id,
+    ...data,
+    profilePicture,
+    profilePictureId,
+    verified,
+  };
+}
+
+/*
+ * ============================================================
+ * UPDATE USER PROFILE
+ * ============================================================
+ */
+
+export async function updateUser(uid, data) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  const updates = {};
+
+  for (const field of PROFILE_FIELDS) {
+    if (data[field] !== undefined) {
+      updates[field] = data[field];
+    }
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw createError("No valid user fields to update.", 400);
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  await userRef.update({
+    ...removeUndefined(updates),
+    updatedAt: new Date(),
+  });
+
+  return getUserProfile(uid);
+}
+
+/*
+ * ============================================================
+ * ADMIN: UPDATE USER ROLE
+ * ============================================================
+ */
+
+export async function updateUserRole(uid, role) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  if (!ALLOWED_ROLES.includes(role)) {
+    throw createError("Invalid user role.", 400);
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  await userRef.update({
+    role,
+    updatedAt: new Date(),
+  });
+
+  return {
+    uid,
+    role,
+  };
+}
+
+/*
+ * ============================================================
+ * ADMIN: UPDATE USER STATUS
+ * ============================================================
+ */
+
+export async function updateUserStatus(
+  uid,
+  status,
+  requesterUid,
+) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  if (uid === requesterUid) {
+    throw createError(
+      "You cannot change your own account status.",
+      400,
+    );
+  }
+
+  if (!ALLOWED_STATUSES.includes(status)) {
+    throw createError("Invalid user status.", 400);
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  await userRef.update({
+    status,
+    updatedAt: new Date(),
+  });
+
+  return {
+    uid,
+    status,
+  };
+}
+
+/*
+ * ============================================================
+ * ADMIN: UPDATE MANAGED USER
+ * ============================================================
+ */
+
+export async function updateManagedUser(
+  uid,
+  data,
+  requesterUid,
+) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  if (uid === requesterUid) {
+    throw createError(
+      "You cannot modify your own managed account fields.",
+      400,
+    );
+  }
+
+  const updates = {};
+
+  if (data.role !== undefined) {
+    if (!ALLOWED_ROLES.includes(data.role)) {
+      throw createError("Invalid user role.", 400);
+    }
+
+    updates.role = data.role;
+  }
+
+  if (data.status !== undefined) {
+    if (!ALLOWED_STATUSES.includes(data.status)) {
+      throw createError("Invalid user status.", 400);
+    }
+
+    updates.status = data.status;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw createError(
+      "No valid user fields to update.",
+      400,
+    );
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  await userRef.update({
+    ...updates,
+    updatedAt: new Date(),
+  });
+
+  return {
+    uid,
+    ...updates,
+  };
+}
+
+/*
+ * ============================================================
+ * DELETE USER PROFILE
+ * ============================================================
+ *
+ * Deliberately only deletes users/{uid}.
+ * Firebase Authentication is NOT deleted here.
+ */
+
+export async function deleteUserProfile(uid) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  await userRef.delete();
+
+  return {
+    uid,
+  };
+}
+
+/*
+ * ============================================================
+ * SEARCH USERS
+ * ============================================================
+ */
+
+export async function searchUsers(search, currentUserId) {
+  const keyword = search?.trim().toLowerCase();
+
+  if (!keyword) {
+    return [];
+  }
+
+  const fullnameQuery = db
+    .collection("users")
+    .where("fullnameLower", ">=", keyword)
+    .where(
+      "fullnameLower",
+      "<=",
+      `${keyword}\uf8ff`,
+    )
+    .limit(10);
+
+  const usernameQuery = db
+    .collection("users")
+    .where("username", ">=", keyword)
+    .where(
+      "username",
+      "<=",
+      `${keyword}\uf8ff`,
+    )
+    .limit(10);
+
+  const [
+    fullnameSnapshot,
+    usernameSnapshot,
+  ] = await Promise.all([
+    fullnameQuery.get(),
+    usernameQuery.get(),
+  ]);
+
+  const users = new Map();
+
+  [
+    ...fullnameSnapshot.docs,
+    ...usernameSnapshot.docs,
+  ].forEach((userDoc) => {
+    if (userDoc.id === currentUserId) {
+      return;
+    }
+
+    users.set(userDoc.id, {
+      uid: userDoc.id,
+      ...userDoc.data(),
+    });
+  });
+
+  const list = [...users.values()];
+
+  return Promise.all(
+    list.map(async (user) => {
+      let verified = user.verified === true;
+      let profilePicture = user.profilePicture || "";
+      let profilePictureId = user.profilePictureId || "";
+
+      if (user.role === "farmer" || !profilePicture) {
+        try {
+          const farmerSnapshot = await db
+            .collection("farmers")
+            .doc(user.uid)
+            .get();
+
+          if (farmerSnapshot.exists) {
+            const farmerData = farmerSnapshot.data();
+
+            if (farmerData.verified === true) {
+              verified = true;
+            }
+
+            if (
+              !profilePicture &&
+              farmerData.profilePicture
+            ) {
+              profilePicture =
+                farmerData.profilePicture;
+            }
+
+            if (
+              !profilePictureId &&
+              farmerData.profilePictureId
+            ) {
+              profilePictureId =
+                farmerData.profilePictureId;
+            }
+          }
+        } catch (error) {
+          console.error(
+            `Failed to enrich user ${user.uid}:`,
+            error,
+          );
+        }
+      }
+
+      return {
+        ...user,
+        profilePicture,
+        profilePictureId,
+        verified,
+      };
+    }),
+  );
+}
