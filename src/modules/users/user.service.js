@@ -69,6 +69,11 @@ export async function createUser(data) {
 
     location: data.location || null,
 
+    notificationPreferences: {
+      messages: true,
+      transactions: true,
+    },
+
     status: "active",
 
     createdAt: new Date(),

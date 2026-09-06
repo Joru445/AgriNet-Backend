@@ -223,13 +223,40 @@ export async function sendMessage(uid, data) {
   if (recipientId && recipientId !== uid) {
     const notificationId = getMessageNotificationId(messageRef.id, recipientId);
 
+    // Look up sender display name for personalized notification
+    let senderName = "Someone";
+    try {
+      const senderDoc = await db.collection("users").doc(uid).get();
+      if (senderDoc.exists) {
+        senderName = senderDoc.data().fullname || senderDoc.data().username || "Someone";
+      }
+    } catch {
+      // Ignore lookup errors — use fallback name
+    }
+
+    // Build notification body from message content
+    let notifBody;
+    if (messageType === "image") {
+      notifBody = text ? `${text}` : "Sent a photo";
+    } else if (messageType === "product_inquiry") {
+      notifBody = text || "Sent a product inquiry";
+    } else {
+      notifBody = text || "Sent a message";
+    }
+
+    // Truncate long messages for push notification display
+    const MAX_NOTIF_BODY = 100;
+    if (notifBody.length > MAX_NOTIF_BODY) {
+      notifBody = notifBody.slice(0, MAX_NOTIF_BODY) + "...";
+    }
+
     createNotificationFireAndForget({
       notificationId,
       recipientId,
       actorId: uid,
       type: "message",
-      title: "New Message",
-      body: "You received a new message.",
+      title: senderName,
+      body: notifBody,
       entityType: "message",
       entityId: messageRef.id,
       data: {
