@@ -5,10 +5,10 @@ export function sendSuccess(res, { status = 200, data = null, message = null } =
   return res.status(status).json(body);
 }
 
-export function sendError(res, { status = 500, message = "Internal server error", errors = null } = {}) {
-  const body = { success: false, message };
-  if (errors) body.errors = errors;
-  return res.status(status).json(body);
+export function sendError(res, err) {
+  const status = err?.status || err?.statusCode || 500;
+  const message = err?.expose ? err.message : "Internal server error";
+  return res.status(status).json({ success: false, message });
 }
 
 export function sendPaginated(res, { items, total, page, limit, status = 200 }) {

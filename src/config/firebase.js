@@ -6,6 +6,7 @@ import {
 
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { getMessaging } from "firebase-admin/messaging";
 
 import { env } from "./env.js";
 
@@ -21,3 +22,4 @@ if (!getApps().length) {
 
 export const adminAuth = getAuth();
 export const db = getFirestore();
+export const adminMessaging = getMessaging();

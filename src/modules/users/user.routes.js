@@ -15,6 +15,7 @@ import {
   updateUserRoleController,
   updateUserStatusController,
   updateManagedUserController,
+  updateNotificationPreferencesController,
   deleteUserProfileController,
   searchUsersController,
 } from "./user.controller.js";
@@ -70,6 +71,19 @@ router.get(
   authenticate,
   requireActiveAccount,
   searchUsersController,
+);
+
+/*
+ * ============================================================
+ * NOTIFICATION PREFERENCES (must be before /:uid routes)
+ * ============================================================
+ */
+
+router.patch(
+  "/me/notification-preferences",
+  authenticate,
+  requireActiveAccount,
+  updateNotificationPreferencesController,
 );
 
 /*

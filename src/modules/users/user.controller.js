@@ -6,6 +6,7 @@ import {
   updateUserRole,
   updateUserStatus,
   updateManagedUser,
+  updateNotificationPreferences,
   deleteUserProfile,
   searchUsers,
 } from "./user.service.js";
@@ -206,6 +207,26 @@ export async function searchUsersController(
     res.status(200).json({
       success: true,
       users,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateNotificationPreferencesController(
+  req,
+  res,
+  next,
+) {
+  try {
+    const result = await updateNotificationPreferences(
+      req.user.uid,
+      req.body,
+    );
+
+    res.status(200).json({
+      success: true,
+      ...result,
     });
   } catch (error) {
     next(error);

@@ -14,6 +14,8 @@ import productRoutes from "./modules/products/product.routes.js";
 import inquiryRoutes from "./modules/inquiries/inquiry.routes.js";
 import conversationRoutes from "./modules/conversations/conversation.routes.js";
 import messageRoutes from "./modules/messages/message.routes.js";
+import notificationRoutes from "./modules/notifications/notification.routes.js";
+import pushRoutes from "./modules/push/push.routes.js";
 
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
@@ -56,6 +58,8 @@ app.use("/api/products", productRoutes);
 app.use("/api/inquiries", inquiryRoutes);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/messages", messageRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.use("/api/push", pushRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

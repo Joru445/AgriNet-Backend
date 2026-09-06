@@ -16,6 +16,8 @@ const PROFILE_FIELDS = [
   "profilePictureId",
 ];
 
+const ALLOWED_PREFERENCE_FIELDS = ["messages", "transactions"];
+
 function createError(message, statusCode) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -378,6 +380,63 @@ export async function updateManagedUser(
   return {
     uid,
     ...updates,
+  };
+}
+
+/*
+ * ============================================================
+ * UPDATE NOTIFICATION PREFERENCES
+ * ============================================================
+ */
+
+export async function updateNotificationPreferences(uid, preferences) {
+  if (!uid) {
+    throw createError("User UID is required.", 400);
+  }
+
+  if (!preferences || typeof preferences !== "object") {
+    throw createError("Preferences object is required.", 400);
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  const updates = {};
+
+  for (const field of ALLOWED_PREFERENCE_FIELDS) {
+    if (field in preferences) {
+      if (typeof preferences[field] !== "boolean") {
+        throw createError(
+          `Preference "${field}" must be a boolean.`,
+          400,
+        );
+      }
+      updates[field] = preferences[field];
+    }
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw createError("No valid preference fields to update.", 400);
+  }
+
+  await userRef.update({
+    "notificationPreferences": Object.assign(
+      {},
+      snapshot.data().notificationPreferences || {},
+      updates,
+    ),
+    updatedAt: new Date(),
+  });
+
+  const updated = await userRef.get();
+
+  return {
+    notificationPreferences: updated.data().notificationPreferences || {},
   };
 }
 

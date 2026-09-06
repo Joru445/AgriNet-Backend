@@ -1,5 +1,9 @@
 import { db, adminAuth } from "../../config/firebase.js";
 import { FieldValue } from "firebase-admin/firestore";
+import {
+  createNotificationFireAndForget,
+  getMessageNotificationId,
+} from "../notifications/notification.service.js";
 
 const MAX_PAGE_SIZE = 50;
 const DEFAULT_PAGE_SIZE = 40;
@@ -54,10 +58,6 @@ function serializeMessage(doc) {
     ...data,
     createdAt: serializeTimestamp(data.createdAt),
   };
-}
-
-function getNotificationId(messageId, recipientId) {
-  return `message_${messageId}_${recipientId}`;
 }
 
 /*
@@ -221,28 +221,22 @@ export async function sendMessage(uid, data) {
 
   // --- Create notification (best-effort, idempotent) ---
   if (recipientId && recipientId !== uid) {
-    const notificationId = getNotificationId(messageRef.id, recipientId);
-    const notificationRef = db.collection("notifications").doc(notificationId);
+    const notificationId = getMessageNotificationId(messageRef.id, recipientId);
 
-    notificationRef
-      .set({
-        recipientId,
-        actorId: uid,
-        type: "message",
-        title: "New Message",
-        body: "You received a new message.",
-        entityType: "message",
-        entityId: messageRef.id,
-        data: {
-          messageId: messageRef.id,
-          conversationId,
-        },
-        read: false,
-        createdAt: FieldValue.serverTimestamp(),
-      })
-      .catch((err) => {
-        console.warn("Failed to create message notification:", err);
-      });
+    createNotificationFireAndForget({
+      notificationId,
+      recipientId,
+      actorId: uid,
+      type: "message",
+      title: "New Message",
+      body: "You received a new message.",
+      entityType: "message",
+      entityId: messageRef.id,
+      data: {
+        messageId: messageRef.id,
+        conversationId,
+      },
+    });
   }
 
   return {
