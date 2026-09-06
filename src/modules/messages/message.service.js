@@ -86,6 +86,7 @@ export async function sendMessage(uid, data) {
     quantity = null,
     inquiryStatus = null,
     replyTo = null,
+    replyToSnapshot = null,
   } = data;
 
   if (!conversationId || typeof conversationId !== "string") {
@@ -195,6 +196,9 @@ export async function sendMessage(uid, data) {
   if (quantity != null && quantity !== "") messageData.quantity = quantity;
   if (inquiryStatus) messageData.inquiryStatus = inquiryStatus;
   if (replyTo) messageData.replyTo = replyTo;
+  if (replyToSnapshot && typeof replyToSnapshot === "object") {
+    messageData.replyToSnapshot = replyToSnapshot;
+  }
 
   // --- Build conversation update ---
   const lastMessageText =
