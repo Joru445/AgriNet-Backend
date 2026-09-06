@@ -1,4 +1,5 @@
 import { db, adminMessaging } from "../../config/firebase.js";
+import { env } from "../../config/env.js";
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -11,6 +12,12 @@ function createError(message, statusCode) {
 
 function installationsRef(uid) {
   return db.collection("users").doc(uid).collection("installations");
+}
+
+function maskToken(token) {
+  if (!token || typeof token !== "string") return "none";
+  if (token.length <= 12) return token;
+  return `${token.substring(0, 8)}...${token.substring(token.length - 4)}`;
 }
 
 // ============================================================
@@ -81,38 +88,72 @@ export async function removeInstallation(uid, installationId) {
  * removed from the installations subcollection.
  */
 export async function sendPushNotification(recipientId, { title, body, data = {} }) {
-  if (!recipientId || !title) return;
+  if (!recipientId || !title) {
+    console.warn("[FCM] sendPushNotification skipped: missing recipientId or title");
+    return;
+  }
 
   try {
     const snapshot = await installationsRef(recipientId).get();
 
-    if (snapshot.empty) return;
+    if (snapshot.empty) {
+      console.warn(`[FCM] No installations found for recipient ${recipientId}. User may not have enabled push notifications.`);
+      return;
+    }
 
     const tokens = [];
     const tokenToDoc = {};
 
     for (const doc of snapshot.docs) {
       const inst = doc.data();
+      const hasToken = Boolean(inst.fcmToken);
+      console.log(
+        `[FCM] Installation ${doc.id} for ${recipientId}: ` +
+        `hasToken=${hasToken}, token=${maskToken(inst.fcmToken)}, ` +
+        `platform=${inst.platform || "unknown"}`
+      );
       if (inst.fcmToken) {
         tokens.push(inst.fcmToken);
         tokenToDoc[inst.fcmToken] = doc.ref;
       }
     }
 
-    if (tokens.length === 0) return;
+    if (tokens.length === 0) {
+      console.warn(`[FCM] ${snapshot.docs.length} installation(s) found but none have valid FCM tokens for recipient ${recipientId}`);
+      return;
+    }
+
+    console.log(
+      `[FCM] Sending push to recipient ${recipientId}: ` +
+      `${tokens.length} token(s), title="${title}"`
+    );
+
+    const siteUrl = env.cors.origins[0] || "https://agrinet.website";
+
+    const stringifiedData = Object.fromEntries(
+      Object.entries(data).map(([k, v]) => [k, String(v)])
+    );
 
     const message = {
       tokens,
       notification: { title, body },
-      data: Object.fromEntries(
-        Object.entries(data).map(([k, v]) => [k, String(v)])
-      ),
+      data: stringifiedData,
       webpush: {
-        fcmOptions: { uri: "https://agrinet-frontend.vercel.app" },
+        notification: {
+          title,
+          body,
+          data: stringifiedData,
+        },
+        fcmOptions: { link: siteUrl },
       },
     };
 
     const response = await adminMessaging.sendEachForMulticast(message);
+
+    console.log(
+      `[FCM] Response for ${recipientId}: ` +
+      `success=${response.successCount}, failure=${response.failureCount}`
+    );
 
     const staleTokens = [];
 
@@ -120,6 +161,10 @@ export async function sendPushNotification(recipientId, { title, body, data = {}
       if (!res.success) {
         const err = res.error;
         const code = err?.code || "";
+        console.warn(
+          `[FCM] Token ${maskToken(tokens[idx])} failed: ` +
+          `code=${code}, message=${err?.message || "unknown"}`
+        );
 
         if (
           code.includes("registration-token-not-registered") ||
@@ -132,6 +177,7 @@ export async function sendPushNotification(recipientId, { title, body, data = {}
     });
 
     if (staleTokens.length > 0) {
+      console.log(`[FCM] Removing ${staleTokens.length} stale token(s) for recipient ${recipientId}`);
       const batch = db.batch();
       for (const docRef of staleTokens) {
         batch.delete(docRef);
@@ -139,6 +185,6 @@ export async function sendPushNotification(recipientId, { title, body, data = {}
       await batch.commit();
     }
   } catch (err) {
-    console.warn("Failed to send push notification:", err);
+    console.error("[FCM] sendPushNotification failed:", err);
   }
 }
