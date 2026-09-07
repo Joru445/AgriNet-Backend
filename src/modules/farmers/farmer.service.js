@@ -1,0 +1,125 @@
+import { db } from "../../config/firebase.js";
+
+const PRIVATE_FIELDS = ["email", "phone"];
+const DEFAULT_VISIBILITY = "private";
+
+function applyVisibility(data, requesterUid) {
+  if (!requesterUid || requesterUid === data.uid) return data;
+  const vis = data.profileVisibility || {};
+  const result = { ...data };
+  for (const field of PRIVATE_FIELDS) {
+    if ((vis[field] || DEFAULT_VISIBILITY) === "private") {
+      delete result[field];
+    }
+  }
+  return result;
+}
+
+function serializeTimestamp(ts) {
+  return ts?.toDate?.() ?? ts ?? null;
+}
+
+function mergeFarmerData(userData, farmerData) {
+  const merged = { ...userData };
+
+  if (farmerData) {
+    Object.assign(merged, farmerData);
+  }
+
+  merged.rating = Number(farmerData?.rating ?? userData?.rating ?? 0);
+  merged.reviewCount = Number(farmerData?.reviewCount ?? userData?.reviewCount ?? 0);
+  merged.verified = Boolean(farmerData?.verified || userData?.verified);
+
+  if (merged.createdAt) {
+    merged.createdAt = serializeTimestamp(merged.createdAt);
+  }
+  if (merged.updatedAt) {
+    merged.updatedAt = serializeTimestamp(merged.updatedAt);
+  }
+
+  return merged;
+}
+
+export async function getFarmers() {
+  const [usersSnap, farmersSnap] = await Promise.all([
+    db.collection("users").where("role", "==", "farmer").limit(500).get(),
+    db.collection("farmers").limit(500).get(),
+  ]);
+
+  const farmersMap = new Map();
+
+  usersSnap.forEach((doc) => {
+    const data = doc.data();
+    farmersMap.set(doc.id, {
+      uid: doc.id,
+      fullname: data.fullname || "",
+      fullnameLower: data.fullnameLower || "",
+      username: data.username || "",
+      email: data.email || "",
+      phone: data.phone || "",
+      role: data.role || "farmer",
+      location: data.location || null,
+      profilePicture: data.profilePicture || "",
+      profilePictureId: data.profilePictureId || "",
+      bio: data.bio || "",
+      rating: Number(data.rating || 0),
+      reviewCount: Number(data.reviewCount || 0),
+      verified: Boolean(data.verified),
+      createdAt: serializeTimestamp(data.createdAt),
+    });
+  });
+
+  farmersSnap.forEach((doc) => {
+    const farmerData = doc.data();
+    const existing = farmersMap.get(doc.id);
+
+    if (existing) {
+      const merged = mergeFarmerData(existing, farmerData);
+      farmersMap.set(doc.id, merged);
+    } else {
+      farmersMap.set(doc.id, {
+        uid: doc.id,
+        fullname: farmerData.fullname || "",
+        fullnameLower: farmerData.fullnameLower || "",
+        username: farmerData.username || "",
+        email: farmerData.email || "",
+        phone: farmerData.phone || "",
+        role: "farmer",
+        location: farmerData.location || null,
+        profilePicture: farmerData.profilePicture || "",
+        profilePictureId: farmerData.profilePictureId || "",
+        description: farmerData.description || "",
+        rating: Number(farmerData.rating || 0),
+        reviewCount: Number(farmerData.reviewCount || 0),
+        verified: Boolean(farmerData.verified),
+        createdAt: serializeTimestamp(farmerData.createdAt),
+      });
+    }
+  });
+
+  return [...farmersMap.values()];
+}
+
+export async function getFarmerById(uid, requesterUid) {
+  const [userSnap, farmerSnap] = await Promise.all([
+    db.collection("users").doc(uid).get(),
+    db.collection("farmers").doc(uid).get(),
+  ]);
+
+  if (!userSnap.exists && !farmerSnap.exists) {
+    return null;
+  }
+
+  const userData = userSnap.exists
+    ? { uid: userSnap.id, ...userSnap.data() }
+    : null;
+  const farmerData = farmerSnap.exists
+    ? { uid: farmerSnap.id, ...farmerSnap.data() }
+    : null;
+
+  let merged = mergeFarmerData(userData, farmerData);
+
+  merged = applyVisibility(merged, requesterUid);
+
+  return merged;
+}

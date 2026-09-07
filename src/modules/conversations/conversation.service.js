@@ -88,6 +88,7 @@ export async function getConversations(uid) {
   const snapshot = await db
     .collection("conversations")
     .where("participants", "array-contains", uid)
+    .limit(200)
     .get();
 
   const conversations = snapshot.docs.map(serializeConversation);

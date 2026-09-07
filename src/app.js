@@ -17,6 +17,7 @@ import messageRoutes from "./modules/messages/message.routes.js";
 import notificationRoutes from "./modules/notifications/notification.routes.js";
 import pushRoutes from "./modules/push/push.routes.js";
 import reviewRoutes from "./modules/reviews/review.routes.js";
+import farmerRoutes from "./modules/farmers/farmer.routes.js";
 
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
@@ -62,6 +63,7 @@ app.use("/api/messages", messageRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/push", pushRoutes);
 app.use("/api/reviews", reviewRoutes);
+app.use("/api/farmers", farmerRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

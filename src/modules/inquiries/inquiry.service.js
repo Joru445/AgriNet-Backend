@@ -243,33 +243,30 @@ export async function acceptInquiry(farmerId, data) {
       acceptedAt: new Date(),
     });
 
-    return { inquiryId: messageId };
+    return {
+      inquiryId: messageId,
+      productName: productData.name ?? "Product",
+      farmerName: farmerData.fullname || "Farmer",
+    };
   });
 
   // --- Notify consumer that farmer accepted the inquiry ---
-  const inquirySnap = await db.collection("inquiries").doc(result.inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const farmerName = inquiry.farmerSnapshot?.fullname || "Farmer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(result.inquiryId, "accepted", inquiry.consumerId),
-      recipientId: inquiry.consumerId,
-      actorId: farmerId,
-      type: "inquiry",
-      title: "Inquiry Accepted",
-      body: `${farmerName} accepted your inquiry for "${productName}". You can now message them to proceed.`,
-      entityType: "inquiry",
-      entityId: result.inquiryId,
-      data: {
-        inquiryId: result.inquiryId,
-        eventType: "accepted",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(result.inquiryId, "accepted", consumerId),
+    recipientId: consumerId,
+    actorId: farmerId,
+    type: "inquiry",
+    title: "Inquiry Accepted",
+    body: `${result.farmerName} accepted your inquiry for "${result.productName}". You can now message them to proceed.`,
+    entityType: "inquiry",
+    entityId: result.inquiryId,
+    data: {
+      inquiryId: result.inquiryId,
+      eventType: "accepted",
+      productId,
+      productName: result.productName,
+    },
+  });
 
   return result.inquiryId;
 }
@@ -315,7 +312,7 @@ export async function startTransaction(inquiryId, uid) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists()) {
@@ -332,32 +329,31 @@ export async function startTransaction(inquiryId, uid) {
       ongoingAt: new Date(),
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      consumerId: inquiry.consumerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+    };
   });
 
   // --- Notify consumer that transaction started ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const farmerName = inquiry.farmerSnapshot?.fullname || "Farmer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "ongoing", inquiry.consumerId),
-      recipientId: inquiry.consumerId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Transaction Started",
-      body: `${farmerName} started the transaction for "${productName}". Please coordinate delivery.`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "ongoing",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "ongoing", inquiryData.consumerId),
+    recipientId: inquiryData.consumerId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Transaction Started",
+    body: `${inquiryData.farmerName} started the transaction for "${inquiryData.productName}". Please coordinate delivery.`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "ongoing",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }
 
 export async function requestCompletion(inquiryId, uid) {
@@ -367,7 +363,7 @@ export async function requestCompletion(inquiryId, uid) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists()) {
@@ -385,32 +381,31 @@ export async function requestCompletion(inquiryId, uid) {
       completionRequestedBy: uid,
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      farmerId: inquiry.farmerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+    };
   });
 
   // --- Notify farmer that proof is required ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const consumerName = inquiry.consumerSnapshot?.fullname || "Consumer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "awaiting_proof", inquiry.farmerId),
-      recipientId: inquiry.farmerId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Proof Required",
-      body: `${consumerName} requested completion for "${productName}". Please upload transaction proof.`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "awaiting_proof",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "awaiting_proof", inquiryData.farmerId),
+    recipientId: inquiryData.farmerId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Proof Required",
+    body: `${inquiryData.consumerName} requested completion for "${inquiryData.productName}". Please upload transaction proof.`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "awaiting_proof",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }
 
 export async function submitProof(inquiryId, uid, proof) {
@@ -431,7 +426,7 @@ export async function submitProof(inquiryId, uid, proof) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists) {
@@ -459,32 +454,31 @@ export async function submitProof(inquiryId, uid, proof) {
       proofRejectedBy: null,
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      farmerId: inquiry.farmerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+    };
   });
 
   // --- Notify farmer that proof was submitted ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const consumerName = inquiry.consumerSnapshot?.fullname || "Consumer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "proof_submitted", inquiry.farmerId),
-      recipientId: inquiry.farmerId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Proof Submitted",
-      body: `${consumerName} submitted transaction proof for "${productName}". Please review and confirm.`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "proof_submitted",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "proof_submitted", inquiryData.farmerId),
+    recipientId: inquiryData.farmerId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Proof Submitted",
+    body: `${inquiryData.consumerName} submitted transaction proof for "${inquiryData.productName}". Please review and confirm.`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "proof_submitted",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }
 
 export async function confirmProof(inquiryId, uid) {
@@ -494,7 +488,7 @@ export async function confirmProof(inquiryId, uid) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists()) {
@@ -551,32 +545,31 @@ export async function confirmProof(inquiryId, uid) {
       completedBy: uid,
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      consumerId: inquiry.consumerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+    };
   });
 
   // --- Notify consumer that transaction was completed ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const farmerName = inquiry.farmerSnapshot?.fullname || "Farmer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "completed", inquiry.consumerId),
-      recipientId: inquiry.consumerId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Transaction Completed",
-      body: `${farmerName} confirmed the transaction for "${productName}". You can now leave a review.`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "completed",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "completed", inquiryData.consumerId),
+    recipientId: inquiryData.consumerId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Transaction Completed",
+    body: `${inquiryData.farmerName} confirmed the transaction for "${inquiryData.productName}". You can now leave a review.`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "completed",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }
 
 export async function rejectProof(inquiryId, uid) {
@@ -586,7 +579,7 @@ export async function rejectProof(inquiryId, uid) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists()) {
@@ -609,32 +602,31 @@ export async function rejectProof(inquiryId, uid) {
       proofRejectedBy: uid,
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      consumerId: inquiry.consumerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+    };
   });
 
   // --- Notify consumer that proof was rejected ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const productName = inquiry.productSnapshot?.name || "the product";
-    const farmerName = inquiry.farmerSnapshot?.fullname || "Farmer";
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "proof_rejected", inquiry.consumerId),
-      recipientId: inquiry.consumerId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Proof Rejected",
-      body: `${farmerName} rejected the transaction proof for "${productName}". Please upload a new proof.`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "proof_rejected",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "proof_rejected", inquiryData.consumerId),
+    recipientId: inquiryData.consumerId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Proof Rejected",
+    body: `${inquiryData.farmerName} rejected the transaction proof for "${inquiryData.productName}". Please upload a new proof.`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "proof_rejected",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }
 
 export async function cancelInquiry(inquiryId, uid, role) {
@@ -644,7 +636,7 @@ export async function cancelInquiry(inquiryId, uid, role) {
 
   const inquiryRef = db.collection("inquiries").doc(inquiryId);
 
-  await db.runTransaction(async (transaction) => {
+  const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
     if (!snapshot.exists()) {
@@ -662,35 +654,34 @@ export async function cancelInquiry(inquiryId, uid, role) {
       cancelledBy: uid,
       statusUpdatedAt: new Date(),
     });
+
+    return {
+      farmerId: inquiry.farmerId,
+      consumerId: inquiry.consumerId,
+      productName: inquiry.productSnapshot?.name || "the product",
+      farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+      consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+    };
   });
 
   // --- Notify the other party that the inquiry was cancelled ---
-  const inquirySnap = await db.collection("inquiries").doc(inquiryId).get();
-  if (inquirySnap.exists) {
-    const inquiry = inquirySnap.data();
-    const recipientId = uid === inquiry.farmerId ? inquiry.consumerId : inquiry.farmerId;
-    const productName = inquiry.productSnapshot?.name || "the product";
+  const recipientId = uid === inquiryData.farmerId ? inquiryData.consumerId : inquiryData.farmerId;
+  const actorName = uid === inquiryData.farmerId ? inquiryData.farmerName : inquiryData.consumerName;
 
-    const actorName =
-      uid === inquiry.farmerId
-        ? (inquiry.farmerSnapshot?.fullname || "Farmer")
-        : (inquiry.consumerSnapshot?.fullname || "Consumer");
-
-    createNotificationFireAndForget({
-      notificationId: getInquiryNotificationId(inquiryId, "cancelled", recipientId),
-      recipientId,
-      actorId: uid,
-      type: "inquiry",
-      title: "Transaction Cancelled",
-      body: `${actorName} cancelled the transaction for "${productName}".`,
-      entityType: "inquiry",
-      entityId: inquiryId,
-      data: {
-        inquiryId,
-        eventType: "cancelled",
-        productId: inquiry.productId,
-        productName,
-      },
-    });
-  }
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "cancelled", recipientId),
+    recipientId,
+    actorId: uid,
+    type: "inquiry",
+    title: "Transaction Cancelled",
+    body: `${actorName} cancelled the transaction for "${inquiryData.productName}".`,
+    entityType: "inquiry",
+    entityId: inquiryId,
+    data: {
+      inquiryId,
+      eventType: "cancelled",
+      productId: inquiry.productId,
+      productName: inquiryData.productName,
+    },
+  });
 }

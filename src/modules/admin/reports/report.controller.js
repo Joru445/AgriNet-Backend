@@ -1,4 +1,15 @@
-import { updateReportStatus } from "./report.service.js";
+import {
+  updateReportStatus,
+  createReport,
+  getUserReports,
+  listReports,
+} from "./report.service.js";
+
+function parsePagination(query) {
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
+  return { page, limit };
+}
 
 export async function changeReportStatus(req, res, next) {
   try {
@@ -16,6 +27,59 @@ export async function changeReportStatus(req, res, next) {
       success: true,
       message: `Report status updated to ${status}.`,
       report: updatedReport,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function createReportController(req, res, next) {
+  try {
+    const report = await createReport(req.user.uid, req.body);
+
+    res.status(201).json({
+      success: true,
+      data: report,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getUserReportsController(req, res, next) {
+  try {
+    const { page, limit } = parsePagination(req.query);
+    const result = await getUserReports(req.user.uid, { page, limit });
+
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: Math.ceil(result.total / result.limit),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listReportsController(req, res, next) {
+  try {
+    const { page, limit } = parsePagination(req.query);
+    const result = await listReports({ page, limit });
+
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      pagination: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: Math.ceil(result.total / result.limit),
+      },
     });
   } catch (error) {
     next(error);

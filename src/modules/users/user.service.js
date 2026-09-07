@@ -14,6 +14,7 @@ const PROFILE_FIELDS = [
   "location",
   "profilePicture",
   "profilePictureId",
+  "profileVisibility",
 ];
 
 const FARMER_PROFILE_FIELDS = [
@@ -43,6 +44,21 @@ function removeUndefined(data) {
   return Object.fromEntries(
     Object.entries(data).filter(([, value]) => value !== undefined),
   );
+}
+
+const PRIVATE_FIELDS = ["email", "phone", "location"];
+const DEFAULT_VISIBILITY = "private";
+
+function applyVisibility(data, requesterUid) {
+  if (!requesterUid || requesterUid === data.uid) return data;
+  const vis = data.profileVisibility || {};
+  const result = { ...data };
+  for (const field of PRIVATE_FIELDS) {
+    if ((vis[field] || DEFAULT_VISIBILITY) === "private") {
+      delete result[field];
+    }
+  }
+  return result;
 }
 
 /*
@@ -129,7 +145,7 @@ export async function getUsers() {
  * ============================================================
  */
 
-export async function getUserProfile(uid) {
+export async function getUserProfile(uid, requesterUid) {
   if (!uid || typeof uid !== "string") {
     throw createError("Invalid user UID.", 400);
   }
@@ -156,12 +172,12 @@ export async function getUserProfile(uid) {
 
     const farmerData = farmerSnapshot.data();
 
-    return {
+    return applyVisibility({
       uid: farmerSnapshot.id,
       ...farmerData,
       role: farmerData.role || "farmer",
       verified: farmerData.verified === true,
-    };
+    }, requesterUid);
   }
 
   const data = userSnapshot.data();
@@ -207,13 +223,13 @@ export async function getUserProfile(uid) {
     }
   }
 
-  return {
+  return applyVisibility({
     uid: userSnapshot.id,
     ...data,
     profilePicture,
     profilePictureId,
     verified,
-  };
+  }, requesterUid);
 }
 
 /*
@@ -344,6 +360,7 @@ export async function syncTransactionStats(uid) {
   const snapshot = await db
     .collection("inquiries")
     .where("consumerId", "==", uid)
+    .limit(1000)
     .get();
 
   let total = 0;
@@ -682,56 +699,60 @@ export async function searchUsers(search, currentUserId) {
 
   const list = [...users.values()];
 
-  return Promise.all(
-    list.map(async (user) => {
-      let verified = user.verified === true;
-      let profilePicture = user.profilePicture || "";
-      let profilePictureId = user.profilePictureId || "";
+  const uidsNeedingFarmerData = list
+    .filter((u) => u.role === "farmer" || !u.profilePicture)
+    .map((u) => u.uid);
 
-      if (user.role === "farmer" || !profilePicture) {
-        try {
-          const farmerSnapshot = await db
-            .collection("farmers")
-            .doc(user.uid)
-            .get();
+  const farmerDocsByUid = new Map();
 
-          if (farmerSnapshot.exists) {
-            const farmerData = farmerSnapshot.data();
+  if (uidsNeedingFarmerData.length > 0) {
+    const chunks = [];
+    for (let i = 0; i < uidsNeedingFarmerData.length; i += 30) {
+      chunks.push(uidsNeedingFarmerData.slice(i, i + 30));
+    }
 
-            if (farmerData.verified === true) {
-              verified = true;
-            }
+    const snapshots = await Promise.all(
+      chunks.map((chunk) =>
+        db
+          .collection("farmers")
+          .where("__name__", "in", chunk)
+          .get()
+          .then((snap) => snap.docs),
+      ),
+    );
 
-            if (
-              !profilePicture &&
-              farmerData.profilePicture
-            ) {
-              profilePicture =
-                farmerData.profilePicture;
-            }
+    snapshots.forEach((docs) => {
+      docs.forEach((doc) => {
+        farmerDocsByUid.set(doc.id, doc.data());
+      });
+    });
+  }
 
-            if (
-              !profilePictureId &&
-              farmerData.profilePictureId
-            ) {
-              profilePictureId =
-                farmerData.profilePictureId;
-            }
-          }
-        } catch (error) {
-          console.error(
-            `Failed to enrich user ${user.uid}:`,
-            error,
-          );
+  return list.map((user) => {
+    let verified = user.verified === true;
+    let profilePicture = user.profilePicture || "";
+    let profilePictureId = user.profilePictureId || "";
+
+    if (user.role === "farmer" || !profilePicture) {
+      const farmerData = farmerDocsByUid.get(user.uid);
+      if (farmerData) {
+        if (farmerData.verified === true) {
+          verified = true;
+        }
+        if (!profilePicture && farmerData.profilePicture) {
+          profilePicture = farmerData.profilePicture;
+        }
+        if (!profilePictureId && farmerData.profilePictureId) {
+          profilePictureId = farmerData.profilePictureId;
         }
       }
+    }
 
-      return {
-        ...user,
-        profilePicture,
-        profilePictureId,
-        verified,
-      };
-    }),
-  );
+    return {
+      ...user,
+      profilePicture,
+      profilePictureId,
+      verified,
+    };
+  });
 }

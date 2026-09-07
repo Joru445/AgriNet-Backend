@@ -162,21 +162,132 @@ export async function submitTransactionReview(actorUid, data = {}) {
   };
 }
 
-async function refreshFarmerRating(farmerId) {
-  try {
+/*
+ * ============================================================
+ * READ — FARMER REVIEWS
+ * ============================================================
+ */
+
+function serializeReview(doc) {
+  const data = doc.data();
+  return {
+    id: doc.id,
+    ...data,
+    createdAt: data.createdAt?.toDate?.() ?? data.createdAt ?? null,
+  };
+}
+
+export async function listFarmerReviews(farmerId, { page = 1, limit: pageSize = 20 } = {}) {
+  const offset = (page - 1) * pageSize;
+
+  const snapshot = await db
+    .collection("reviews")
+    .where("farmerId", "==", farmerId)
+    .orderBy("createdAt", "desc")
+    .offset(offset)
+    .limit(pageSize)
+    .get();
+
+  return snapshot.docs.map(serializeReview);
+}
+
+export async function getFarmerReviewSummary(farmerId) {
+  const snapshot = await db
+    .collection("reviews")
+    .where("farmerId", "==", farmerId)
+    .limit(1000)
+    .get();
+
+  const count = snapshot.size;
+  let total = 0;
+
+  snapshot.forEach((doc) => {
+    total += Number(doc.data().rating || 0);
+  });
+
+  const average = count > 0 ? Number((total / count).toFixed(1)) : 0;
+
+  return { average, count };
+}
+
+export async function getInquiryFarmerReview(inquiryId) {
+  const snapshot = await db.collection("reviews").doc(inquiryId).get();
+
+  if (!snapshot.exists) {
+    return null;
+  }
+
+  return serializeReview(snapshot);
+}
+
+/*
+ * ============================================================
+ * READ — PRODUCT REVIEWS
+ * ============================================================
+ */
+
+export async function listProductReviews(productId, { page = 1, limit: pageSize = 20 } = {}) {
+  const offset = (page - 1) * pageSize;
+
+  const snapshot = await db
+    .collection("product-reviews")
+    .where("productId", "==", productId)
+    .orderBy("createdAt", "desc")
+    .offset(offset)
+    .limit(pageSize)
+    .get();
+
+  return snapshot.docs.map(serializeReview);
+}
+
+export async function getProductReviewSummaries(productIds) {
+  const summaries = new Map();
+
+  for (let i = 0; i < productIds.length; i += 30) {
+    const batch = productIds.slice(i, i + 30);
+
+    if (!batch.length) continue;
+
     const snapshot = await db
-      .collection("reviews")
-      .where("farmerId", "==", farmerId)
+      .collection("product-reviews")
+      .where("productId", "in", batch)
+      .limit(1000)
       .get();
 
-    let total = 0;
-    const count = snapshot.size;
-
     snapshot.forEach((doc) => {
-      total += Number(doc.data().rating || 0);
+      const review = doc.data();
+      const existing = summaries.get(review.productId) ?? { total: 0, count: 0 };
+      existing.total += Number(review.rating);
+      existing.count += 1;
+      summaries.set(review.productId, existing);
     });
+  }
 
-    const average = count > 0 ? Number((total / count).toFixed(1)) : 0;
+  const result = {};
+
+  for (const [productId, summary] of summaries) {
+    result[productId] = {
+      average: Number((summary.total / summary.count).toFixed(1)),
+      count: summary.count,
+    };
+  }
+
+  return result;
+}
+
+export async function getInquiryProductReview(inquiryId) {
+  const snapshot = await db.collection("product-reviews").doc(inquiryId).get();
+
+  if (!snapshot.exists) {
+    return null;
+  }
+
+  return serializeReview(snapshot);
+}
+
+async function refreshFarmerRating(farmerId) {
+  try {
+    const { average, count } = await getFarmerReviewSummary(farmerId);
 
     const updates = { rating: average, reviewCount: count };
 
@@ -194,6 +305,7 @@ async function refreshProductRating(productId) {
     const snapshot = await db
       .collection("product-reviews")
       .where("productId", "==", productId)
+      .limit(1000)
       .get();
 
     let total = 0;
