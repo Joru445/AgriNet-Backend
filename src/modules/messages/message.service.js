@@ -1,9 +1,6 @@
 import { db, adminAuth } from "../../config/firebase.js";
 import { FieldValue } from "firebase-admin/firestore";
-import {
-  createNotificationFireAndForget,
-  getMessageNotificationId,
-} from "../notifications/notification.service.js";
+import { sendNotificationPushOnly } from "../notifications/notification.service.js";
 
 const MAX_PAGE_SIZE = 50;
 const DEFAULT_PAGE_SIZE = 40;
@@ -223,10 +220,8 @@ export async function sendMessage(uid, data) {
 
   await batch.commit();
 
-  // --- Create notification (best-effort, idempotent) ---
+  // --- Send push notification (best-effort, no Firestore document) ---
   if (recipientId && recipientId !== uid) {
-    const notificationId = getMessageNotificationId(messageRef.id, recipientId);
-
     // Look up sender display name for personalized notification
     let senderName = "Someone";
     try {
@@ -254,15 +249,11 @@ export async function sendMessage(uid, data) {
       notifBody = notifBody.slice(0, MAX_NOTIF_BODY) + "...";
     }
 
-    createNotificationFireAndForget({
-      notificationId,
+    sendNotificationPushOnly({
       recipientId,
-      actorId: uid,
       type: "message",
       title: senderName,
       body: notifBody,
-      entityType: "message",
-      entityId: messageRef.id,
       data: {
         messageId: messageRef.id,
         conversationId,

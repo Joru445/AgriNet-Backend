@@ -91,11 +91,6 @@ function serializeNotification(doc) {
 // DETERMINISTIC NOTIFICATION IDs
 // ============================================================
 
-export function getMessageNotificationId(messageId, recipientId) {
-  if (!messageId || !recipientId) return null;
-  return `message_${messageId}_${recipientId}`;
-}
-
 export function getInquiryNotificationId(inquiryId, eventType, recipientId) {
   if (!inquiryId || !eventType || !recipientId) return null;
   return `inquiry_${inquiryId}_${eventType}_${recipientId}`;
@@ -239,47 +234,40 @@ export function createNotificationFireAndForget({
     });
 }
 
-// ============================================================
-// BATCH CREATE NOTIFICATIONS
-// ============================================================
+/**
+ * Send an FCM push notification WITHOUT creating a Firestore notification document.
+ *
+ * Used for message events where we want real-time push delivery but do not want
+ * to persist a notification document (message notifications are ephemeral — the
+ * conversation is the source of truth).
+ *
+ * Checks recipient notification preferences before sending.
+ * If the recipient has disabled the notification category, no push is sent.
+ *
+ * @param {Object} params
+ * @param {string} params.recipientId - UID of the notification recipient
+ * @param {string} params.type - Notification type (used for preference lookup)
+ * @param {string} params.title - Push notification title
+ * @param {string} params.body - Push notification body
+ * @param {Object} [params.data] - Arbitrary data payload for deep-linking
+ */
+export function sendNotificationPushOnly({
+  recipientId,
+  type,
+  title,
+  body = "",
+  data = {},
+}) {
+  const category = getNotificationCategory(type);
 
-export async function createNotifications(notifications) {
-  if (!Array.isArray(notifications) || notifications.length === 0) {
-    return;
-  }
-
-  const batch = db.batch();
-
-  for (const n of notifications) {
-    validateNotificationData({
-      recipientId: n.recipientId,
-      actorId: n.actorId,
-      type: n.type,
-      title: n.title,
-      body: n.body,
+  checkNotificationPreference(recipientId, category)
+    .then((enabled) => {
+      if (!enabled) return;
+      sendPushNotification(recipientId, { title, body, data });
+    })
+    .catch((err) => {
+      console.warn("Failed to send push notification:", err);
     });
-
-    const notificationData = {
-      recipientId: n.recipientId,
-      actorId: n.actorId,
-      type: n.type,
-      title: n.title,
-      body: n.body || "",
-      entityType: n.entityType || null,
-      entityId: n.entityId || null,
-      data: n.data || {},
-      read: false,
-      createdAt: FieldValue.serverTimestamp(),
-    };
-
-    const ref = n.notificationId
-      ? db.collection("notifications").doc(n.notificationId)
-      : db.collection("notifications").doc();
-
-    batch.set(ref, notificationData);
-  }
-
-  await batch.commit();
 }
 
 // ============================================================
@@ -388,24 +376,38 @@ export async function markAllNotificationsRead(uid) {
     throw createError("User ID is required.", 400);
   }
 
-  const snapshot = await db
-    .collection("notifications")
-    .where("recipientId", "==", uid)
-    .where("read", "==", false)
-    .limit(MAX_PAGE_SIZE)
-    .get();
+  let totalUpdated = 0;
+  let lastDoc = null;
 
-  if (snapshot.empty) {
-    return { updated: 0 };
+  // Firestore batches are capped at 500 operations. Loop in pages of
+  // MAX_PAGE_SIZE to handle users with any number of unread notifications.
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    let ref = db
+      .collection("notifications")
+      .where("recipientId", "==", uid)
+      .where("read", "==", false)
+      .limit(MAX_PAGE_SIZE);
+
+    if (lastDoc) {
+      ref = ref.startAfter(lastDoc);
+    }
+
+    const snapshot = await ref.get();
+
+    if (snapshot.empty) break;
+
+    const batch = db.batch();
+    snapshot.docs.forEach((doc) => {
+      batch.update(doc.ref, { read: true });
+    });
+    await batch.commit();
+
+    totalUpdated += snapshot.docs.length;
+    lastDoc = snapshot.docs.at(-1);
+
+    if (snapshot.docs.length < MAX_PAGE_SIZE) break;
   }
 
-  const batch = db.batch();
-
-  snapshot.docs.forEach((doc) => {
-    batch.update(doc.ref, { read: true });
-  });
-
-  await batch.commit();
-
-  return { updated: snapshot.docs.length };
+  return { updated: totalUpdated };
 }
