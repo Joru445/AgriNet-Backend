@@ -16,6 +16,18 @@ const PROFILE_FIELDS = [
   "profilePictureId",
 ];
 
+const FARMER_PROFILE_FIELDS = [
+  "username",
+  "fullname",
+  "fullnameLower",
+  "phone",
+  "location",
+  "profilePicture",
+  "profilePictureId",
+  "storeName",
+  "description",
+];
+
 const ALLOWED_PREFERENCE_FIELDS = ["messages", "transactions"];
 
 function createError(message, statusCode) {
@@ -241,6 +253,143 @@ export async function updateUser(uid, data) {
   });
 
   return getUserProfile(uid);
+}
+
+/*
+ * ============================================================
+ * UPDATE MY PROFILE (user + farmer fields in one call)
+ * ============================================================
+ *
+ * Identity comes from the verified token. The server decides which
+ * collections are updated based on the authoritative role field;
+ * protected fields (role, status, uid, rating, reviewCount, ...) are
+ * never accepted from the client.
+ */
+
+export async function updateMyProfile(uid, data = {}) {
+  const userUpdates = {};
+
+  for (const field of PROFILE_FIELDS) {
+    if (data[field] !== undefined) {
+      userUpdates[field] = data[field];
+    }
+  }
+
+  const userRef = db.collection("users").doc(uid);
+
+  const snapshot = await userRef.get();
+
+  if (!snapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  const userData = snapshot.data();
+  const isFarmer = userData.role === "farmer";
+
+  const farmerUpdates = {};
+
+  if (isFarmer) {
+    for (const field of FARMER_PROFILE_FIELDS) {
+      if (data[field] !== undefined) {
+        farmerUpdates[field] = data[field];
+      }
+    }
+  }
+
+  if (
+    Object.keys(userUpdates).length === 0 &&
+    Object.keys(farmerUpdates).length === 0
+  ) {
+    throw createError("No valid profile fields to update.", 400);
+  }
+
+  if (Object.keys(userUpdates).length > 0) {
+    await userRef.update({
+      ...removeUndefined(userUpdates),
+      updatedAt: new Date(),
+    });
+  }
+
+  if (Object.keys(farmerUpdates).length > 0) {
+    const farmerRef = db.collection("farmers").doc(uid);
+
+    const farmerSnapshot = await farmerRef.get();
+
+    if (farmerSnapshot.exists) {
+      await farmerRef.update({
+        ...removeUndefined(farmerUpdates),
+        updatedAt: new Date(),
+      });
+    }
+    /*
+     * If farmers/{uid} is missing, users/{uid} remains the source of
+     * truth. Registering sets both docs, so this is a stale-data guard.
+     */
+  }
+
+  return getUserProfile(uid);
+}
+
+/*
+ * ============================================================
+ * SYNC CONSUMER TRANSACTION STATS
+ * ============================================================
+ *
+ * Derives completedDeals / totalDeals / cancelledDeals from the user's
+ * inquiries collection server-side and persists them only when changed.
+ * Replaces the client-side read-and-write fan-out.
+ */
+
+export async function syncTransactionStats(uid) {
+  const snapshot = await db
+    .collection("inquiries")
+    .where("consumerId", "==", uid)
+    .get();
+
+  let total = 0;
+  let completed = 0;
+  let cancelled = 0;
+
+  snapshot.forEach((doc) => {
+    total += 1;
+
+    const status = doc.data().status;
+
+    if (status === "completed" || status === "resolved") {
+      completed += 1;
+    } else if (status === "cancelled") {
+      cancelled += 1;
+    }
+  });
+
+  const userRef = db.collection("users").doc(uid);
+
+  const userSnapshot = await userRef.get();
+
+  if (!userSnapshot.exists) {
+    throw createError("User profile not found.", 404);
+  }
+
+  const current = userSnapshot.data();
+
+  if (
+    current.completedDeals !== completed ||
+    current.totalDeals !== total ||
+    current.cancelledDeals !== cancelled
+  ) {
+    await userRef.update({
+      completedDeals: completed,
+      totalDeals: total,
+      cancelledDeals: cancelled,
+      updatedAt: new Date(),
+    });
+  }
+
+  return {
+    completedDeals: completed,
+    totalDeals: total,
+    cancelledDeals: cancelled,
+  };
 }
 
 /*

@@ -3,6 +3,8 @@ import {
   getUsers,
   getUserProfile,
   updateUser,
+  updateMyProfile,
+  syncTransactionStats,
   updateUserRole,
   updateUserStatus,
   updateManagedUser,
@@ -106,6 +108,40 @@ export async function updateUserController(
     res.status(200).json({
       success: true,
       user,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateMyProfileController(
+  req,
+  res,
+  next,
+) {
+  try {
+    const user = await updateMyProfile(req.user.uid, req.body);
+
+    res.status(200).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function syncTransactionStatsController(
+  req,
+  res,
+  next,
+) {
+  try {
+    const stats = await syncTransactionStats(req.user.uid);
+
+    res.status(200).json({
+      success: true,
+      ...stats,
     });
   } catch (error) {
     next(error);

@@ -12,6 +12,8 @@ import {
   getUsersController,
   getUserProfileController,
   updateUserController,
+  updateMyProfileController,
+  syncTransactionStatsController,
   updateUserRoleController,
   updateUserStatusController,
   updateManagedUserController,
@@ -84,6 +86,20 @@ router.patch(
   authenticate,
   requireActiveAccount,
   updateNotificationPreferencesController,
+);
+
+router.patch(
+  "/me/profile",
+  authenticate,
+  requireActiveAccount,
+  updateMyProfileController,
+);
+
+router.patch(
+  "/me/transaction-stats",
+  authenticate,
+  requireActiveAccount,
+  syncTransactionStatsController,
 );
 
 /*
