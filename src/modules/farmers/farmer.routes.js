@@ -21,6 +21,6 @@ const router = Router();
 
 router.get("/", getFarmersController);
 
-router.get("/:uid", authenticate, getFarmerByIdController);
+router.get("/:uid", getFarmerByIdController);
 
 export default router;

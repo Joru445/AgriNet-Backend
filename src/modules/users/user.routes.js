@@ -117,8 +117,6 @@ router.post(
 
 router.get(
   "/:uid",
-  authenticate,
-  requireActiveAccount,
   getUserProfileController,
 );
 

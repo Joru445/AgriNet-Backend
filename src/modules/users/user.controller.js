@@ -76,7 +76,8 @@ export async function getUserProfileController(
   next,
 ) {
   try {
-    const user = await getUserProfile(req.params.uid, req.user.uid);
+    const requesterUid = req.user?.uid || null;
+    const user = await getUserProfile(req.params.uid, requesterUid);
 
     if (!user) {
       return res.status(404).json({
