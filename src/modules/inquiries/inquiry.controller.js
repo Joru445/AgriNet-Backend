@@ -51,7 +51,7 @@ export async function acceptInquiryController(req, res, next) {
 
 export async function startTransactionController(req, res, next) {
   try {
-    await startTransaction(req.params.id, req.user.uid);
+    await startTransaction(req.params.id, req.user.uid, req.user.role);
 
     res.status(200).json({
       success: true,

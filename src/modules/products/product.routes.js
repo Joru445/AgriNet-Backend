@@ -17,6 +17,7 @@ import {
   deleteProductController,
   toggleProductAvailabilityController,
   updateProductStockController,
+  markProductAsAvailableController,
 } from "./product.controller.js";
 
 const router = Router();
@@ -46,5 +47,6 @@ router.patch("/:id", ...farmerAuth, writeLimit, updateProductController);
 router.delete("/:id", ...farmerAuth, deleteLimit, deleteProductController);
 router.patch("/:id/availability", ...farmerAuth, writeLimit, toggleProductAvailabilityController);
 router.patch("/:id/stock", ...farmerAuth, writeLimit, updateProductStockController);
+router.patch("/:id/mark-available", ...farmerAuth, writeLimit, markProductAsAvailableController);
 
 export default router;

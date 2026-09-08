@@ -54,6 +54,7 @@ function serializeInquiry(doc) {
     ...data,
     createdAt: serializeTimestamp(data.createdAt),
     acceptedAt: serializeTimestamp(data.acceptedAt),
+    reservedAt: serializeTimestamp(data.reservedAt),
     ongoingAt: serializeTimestamp(data.ongoingAt),
     completionRequestedAt: serializeTimestamp(data.completionRequestedAt),
     proofSubmittedAt: serializeTimestamp(data.proofSubmittedAt),
@@ -163,11 +164,11 @@ export async function acceptInquiry(farmerId, data) {
         transaction.get(conversationRef),
       ]);
 
-    if (!messageSnap.exists()) {
+    if (!messageSnap.exists) {
       throw createError("The inquiry message no longer exists.", 404);
     }
 
-    if (!productSnap.exists()) {
+    if (!productSnap.exists) {
       throw createError("The product is no longer available.", 404);
     }
 
@@ -187,7 +188,7 @@ export async function acceptInquiry(farmerId, data) {
     }
 
     if (
-      !conversationSnap.exists() ||
+      !conversationSnap.exists ||
       !conversationSnap.data().participants?.includes(farmerId) ||
       !conversationSnap.data().participants?.includes(consumerId)
     ) {
@@ -200,16 +201,55 @@ export async function acceptInquiry(farmerId, data) {
       throw createError("The inquiry quantity must be greater than zero.", 400);
     }
 
-    if (
-      productData.available !== true ||
-      !Number.isInteger(productData.stock) ||
-      quantity > productData.stock
-    ) {
-      throw createError("The requested quantity is no longer available.", 400);
+    // --- Determine selling mode (missing = "available") ---
+    const sellingMode = productData.sellingMode === "preorder" ? "preorder" : "available";
+
+    if (sellingMode === "preorder") {
+      // Pre-order validation: check deadline, limit, and reserve atomically
+      const now = new Date();
+      const deadline = productData.preOrderDeadline?.toDate?.() ?? productData.preOrderDeadline;
+      if (deadline && now > deadline) {
+        throw createError("The pre-order deadline has passed.", 400);
+      }
+
+      const preOrderLimit = Number(productData.preOrderLimit ?? 0);
+      const reservedQuantity = Number(productData.reservedQuantity ?? 0);
+
+      if (!Number.isInteger(preOrderLimit) || preOrderLimit <= 0) {
+        throw createError("This pre-order product has an invalid limit.", 400);
+      }
+
+      const remaining = preOrderLimit - reservedQuantity;
+      if (remaining <= 0) {
+        throw createError("This pre-order product has reached its reservation limit.", 400);
+      }
+
+      if (quantity > remaining) {
+        throw createError(
+          `Only ${remaining} units can be reserved. You requested ${quantity}.`,
+          400,
+        );
+      }
+
+      // Reserve quantity atomically
+      const productRef = db.collection("products").doc(productId);
+      transaction.update(productRef, {
+        reservedQuantity: reservedQuantity + quantity,
+        updatedAt: new Date(),
+      });
+    } else {
+      // Normal product: check stock
+      if (
+        productData.available !== true ||
+        !Number.isInteger(productData.stock) ||
+        quantity > productData.stock
+      ) {
+        throw createError("The requested quantity is no longer available.", 400);
+      }
     }
 
-    const consumerData = consumerSnap.exists() ? consumerSnap.data() : {};
-    const farmerData = farmerSnap.exists() ? farmerSnap.data() : {};
+    const consumerData = consumerSnap.exists ? consumerSnap.data() : {};
+    const farmerData = farmerSnap.exists ? farmerSnap.data() : {};
 
     transaction.set(inquiryRef, {
       conversationId,
@@ -218,7 +258,8 @@ export async function acceptInquiry(farmerId, data) {
       farmerId,
       productId,
       quantity,
-      status: "accepted",
+      status: sellingMode === "preorder" ? "reserved" : "accepted",
+      type: sellingMode === "preorder" ? "preorder" : "standard",
       productSnapshot: {
         name: productData.name ?? "Product",
         price: Number(productData.price ?? 0),
@@ -228,7 +269,8 @@ export async function acceptInquiry(farmerId, data) {
       consumerSnapshot: getPersonSnapshot(consumerData, consumerId),
       farmerSnapshot: getPersonSnapshot(farmerData, farmerId),
       createdAt: new Date(),
-      acceptedAt: new Date(),
+      acceptedAt: sellingMode === "preorder" ? null : new Date(),
+      reservedAt: sellingMode === "preorder" ? new Date() : null,
       statusUpdatedAt: new Date(),
       proof: null,
       proofSubmittedAt: null,
@@ -238,7 +280,7 @@ export async function acceptInquiry(farmerId, data) {
     });
 
     transaction.update(messageRef, {
-      inquiryStatus: "accepted",
+      inquiryStatus: sellingMode === "preorder" ? "reserved" : "accepted",
       inquiryId: messageId,
       acceptedAt: new Date(),
     });
@@ -247,17 +289,25 @@ export async function acceptInquiry(farmerId, data) {
       inquiryId: messageId,
       productName: productData.name ?? "Product",
       farmerName: farmerData.fullname || "Farmer",
+      type: sellingMode === "preorder" ? "preorder" : "standard",
+      productId,
     };
+  }).catch((err) => {
+    if (err.statusCode) throw err;
+    throw createError("Transaction failed. Please try again.", 500);
   });
 
   // --- Notify consumer that farmer accepted the inquiry ---
+  const isPreOrder = result.type === "preorder";
   createNotificationFireAndForget({
     notificationId: getInquiryNotificationId(result.inquiryId, "accepted", consumerId),
     recipientId: consumerId,
     actorId: farmerId,
     type: "inquiry",
-    title: "Inquiry Accepted",
-    body: `${result.farmerName} accepted your inquiry for "${result.productName}". You can now message them to proceed.`,
+    title: isPreOrder ? "Pre-order Reserved" : "Inquiry Accepted",
+    body: isPreOrder
+      ? `${result.farmerName} reserved your pre-order for "${result.productName}". You will be notified when the product becomes available.`
+      : `${result.farmerName} accepted your inquiry for "${result.productName}". You can now message them to proceed.`,
     entityType: "inquiry",
     entityId: result.inquiryId,
     data: {
@@ -265,6 +315,7 @@ export async function acceptInquiry(farmerId, data) {
       eventType: "accepted",
       productId,
       productName: result.productName,
+      type: result.type,
     },
   });
 
@@ -278,12 +329,19 @@ export async function acceptInquiry(farmerId, data) {
  *
  * Allowed lifecycle:
  *
- * accepted → ongoing (farmer)
- * ongoing → awaiting_proof (consumer)
- * awaiting_proof → proof_submitted (consumer, via submitProof)
- * proof_submitted → completed (farmer, via confirmProof)
- * proof_submitted → awaiting_proof (farmer, via rejectProof)
- * accepted/ongoing → cancelled (either party)
+ * Standard products:
+ *   accepted → ongoing (farmer)
+ *   ongoing → awaiting_proof (consumer)
+ *   awaiting_proof → proof_submitted (consumer, via submitProof)
+ *   proof_submitted → completed (farmer, via confirmProof)
+ *   proof_submitted → awaiting_proof (farmer, via rejectProof)
+ *   accepted/ongoing → cancelled (either party)
+ *
+ * Pre-order products:
+ *   reserved → ongoing (consumer, when product becomes available)
+ *   reserved → cancelled (either party)
+ *   ongoing → awaiting_proof (consumer)
+ *   (then same as standard from awaiting_proof onward)
  */
 
 function assertTransition({ inquiry, currentStatus, targetStatus, uid, role }) {
@@ -294,18 +352,25 @@ function assertTransition({ inquiry, currentStatus, targetStatus, uid, role }) {
     throw createError("You cannot update this inquiry.", 403);
   }
 
+  const isPreorder = inquiry.type === "preorder";
+
   const isAllowed =
-    (isFarmer && currentStatus === "accepted" && targetStatus === "ongoing") ||
+    // Standard: farmer starts transaction
+    (!isPreorder && isFarmer && currentStatus === "accepted" && targetStatus === "ongoing") ||
+    // Pre-order: consumer starts transaction when product is available
+    (isPreorder && isConsumer && currentStatus === "reserved" && targetStatus === "ongoing") ||
+    // Consumer requests completion
     (isConsumer && currentStatus === "ongoing" && targetStatus === "awaiting_proof") ||
-    (isFarmer && ["accepted", "ongoing"].includes(currentStatus) && targetStatus === "cancelled") ||
-    (isConsumer && ["accepted", "ongoing"].includes(currentStatus) && targetStatus === "cancelled");
+    // Cancellation from accepted (standard), reserved (preorder), or ongoing
+    (isFarmer && ["accepted", "reserved", "ongoing"].includes(currentStatus) && targetStatus === "cancelled") ||
+    (isConsumer && ["accepted", "reserved", "ongoing"].includes(currentStatus) && targetStatus === "cancelled");
 
   if (!isAllowed) {
     throw createError("This inquiry cannot make that status change.", 400);
   }
 }
 
-export async function startTransaction(inquiryId, uid) {
+export async function startTransaction(inquiryId, uid, role) {
   if (!inquiryId || !uid) {
     throw createError("Missing inquiry information.", 400);
   }
@@ -315,14 +380,29 @@ export async function startTransaction(inquiryId, uid) {
   const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
-    if (!snapshot.exists()) {
+    if (!snapshot.exists) {
       throw createError("Inquiry not found.", 404);
     }
 
     const inquiry = snapshot.data();
     const currentStatus = normalizeStatus(inquiry.status);
 
-    assertTransition({ inquiry, currentStatus, targetStatus: "ongoing", uid, role: "farmer" });
+    assertTransition({ inquiry, currentStatus, targetStatus: "ongoing", uid, role });
+
+    // For pre-orders: verify the product is now available
+    if (inquiry.type === "preorder" && currentStatus === "reserved") {
+      const productRef = db.collection("products").doc(inquiry.productId);
+      const productSnap = await transaction.get(productRef);
+
+      if (!productSnap.exists) {
+        throw createError("The product no longer exists.", 404);
+      }
+
+      const productData = productSnap.data();
+      if (productData.sellingMode !== "available") {
+        throw createError("The product is not yet available for transaction.", 400);
+      }
+    }
 
     transaction.update(inquiryRef, {
       status: "ongoing",
@@ -332,25 +412,34 @@ export async function startTransaction(inquiryId, uid) {
 
     return {
       consumerId: inquiry.consumerId,
+      farmerId: inquiry.farmerId,
       productName: inquiry.productSnapshot?.name || "the product",
       farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+      consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+      productId: inquiry.productId,
+      type: inquiry.type || "standard",
     };
   });
 
-  // --- Notify consumer that transaction started ---
+  // --- Notify the other party that transaction started ---
+  const isPreorder = inquiryData.type === "preorder";
+  const recipientId = isPreorder ? inquiryData.farmerId : inquiryData.consumerId;
+
   createNotificationFireAndForget({
-    notificationId: getInquiryNotificationId(inquiryId, "ongoing", inquiryData.consumerId),
-    recipientId: inquiryData.consumerId,
+    notificationId: getInquiryNotificationId(inquiryId, "ongoing", recipientId),
+    recipientId,
     actorId: uid,
     type: "inquiry",
     title: "Transaction Started",
-    body: `${inquiryData.farmerName} started the transaction for "${inquiryData.productName}". Please coordinate delivery.`,
+    body: isPreorder
+      ? `${inquiryData.consumerName} started the transaction for "${inquiryData.productName}". Please coordinate delivery.`
+      : `${inquiryData.farmerName} started the transaction for "${inquiryData.productName}". Please coordinate delivery.`,
     entityType: "inquiry",
     entityId: inquiryId,
     data: {
       inquiryId,
       eventType: "ongoing",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
     },
   });
@@ -366,7 +455,7 @@ export async function requestCompletion(inquiryId, uid) {
   const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
-    if (!snapshot.exists()) {
+    if (!snapshot.exists) {
       throw createError("Inquiry not found.", 404);
     }
 
@@ -386,6 +475,7 @@ export async function requestCompletion(inquiryId, uid) {
       farmerId: inquiry.farmerId,
       productName: inquiry.productSnapshot?.name || "the product",
       consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+      productId: inquiry.productId,
     };
   });
 
@@ -402,7 +492,7 @@ export async function requestCompletion(inquiryId, uid) {
     data: {
       inquiryId,
       eventType: "awaiting_proof",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
     },
   });
@@ -459,6 +549,7 @@ export async function submitProof(inquiryId, uid, proof) {
       farmerId: inquiry.farmerId,
       productName: inquiry.productSnapshot?.name || "the product",
       consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+      productId: inquiry.productId,
     };
   });
 
@@ -475,7 +566,7 @@ export async function submitProof(inquiryId, uid, proof) {
     data: {
       inquiryId,
       eventType: "proof_submitted",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
     },
   });
@@ -491,7 +582,7 @@ export async function confirmProof(inquiryId, uid) {
   const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
-    if (!snapshot.exists()) {
+    if (!snapshot.exists) {
       throw createError("Inquiry not found.", 404);
     }
 
@@ -522,7 +613,7 @@ export async function confirmProof(inquiryId, uid) {
     const productRef = db.collection("products").doc(productId);
     const productSnap = await transaction.get(productRef);
 
-    if (!productSnap.exists()) {
+    if (!productSnap.exists) {
       throw createError("The product associated with this transaction no longer exists.", 404);
     }
 
@@ -550,6 +641,7 @@ export async function confirmProof(inquiryId, uid) {
       consumerId: inquiry.consumerId,
       productName: inquiry.productSnapshot?.name || "the product",
       farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+      productId: inquiry.productId,
     };
   });
 
@@ -566,7 +658,7 @@ export async function confirmProof(inquiryId, uid) {
     data: {
       inquiryId,
       eventType: "completed",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
     },
   });
@@ -582,7 +674,7 @@ export async function rejectProof(inquiryId, uid) {
   const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
-    if (!snapshot.exists()) {
+    if (!snapshot.exists) {
       throw createError("Inquiry not found.", 404);
     }
 
@@ -607,6 +699,7 @@ export async function rejectProof(inquiryId, uid) {
       consumerId: inquiry.consumerId,
       productName: inquiry.productSnapshot?.name || "the product",
       farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
+      productId: inquiry.productId,
     };
   });
 
@@ -623,7 +716,7 @@ export async function rejectProof(inquiryId, uid) {
     data: {
       inquiryId,
       eventType: "proof_rejected",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
     },
   });
@@ -639,7 +732,7 @@ export async function cancelInquiry(inquiryId, uid, role) {
   const inquiryData = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(inquiryRef);
 
-    if (!snapshot.exists()) {
+    if (!snapshot.exists) {
       throw createError("Inquiry not found.", 404);
     }
 
@@ -647,6 +740,25 @@ export async function cancelInquiry(inquiryId, uid, role) {
     const currentStatus = normalizeStatus(inquiry.status);
 
     assertTransition({ inquiry, currentStatus, targetStatus: "cancelled", uid, role });
+
+    // --- Release reserved quantity for pre-order inquiries ---
+    const inquiryType = inquiry.type === "preorder" ? "preorder" : "standard";
+    if (inquiryType === "preorder" && inquiry.productId) {
+      const productRef = db.collection("products").doc(inquiry.productId);
+      const productSnap = await transaction.get(productRef);
+
+      if (productSnap.exists) {
+        const productData = productSnap.data();
+        const reserved = Number(productData.reservedQuantity ?? 0);
+        const quantity = normalizeQuantity(inquiry.quantity);
+        const newReserved = Math.max(0, reserved - quantity);
+
+        transaction.update(productRef, {
+          reservedQuantity: newReserved,
+          updatedAt: new Date(),
+        });
+      }
+    }
 
     transaction.update(inquiryRef, {
       status: "cancelled",
@@ -661,27 +773,33 @@ export async function cancelInquiry(inquiryId, uid, role) {
       productName: inquiry.productSnapshot?.name || "the product",
       farmerName: inquiry.farmerSnapshot?.fullname || "Farmer",
       consumerName: inquiry.consumerSnapshot?.fullname || "Consumer",
+      type: inquiryType,
+      productId: inquiry.productId,
     };
   });
 
   // --- Notify the other party that the inquiry was cancelled ---
   const recipientId = uid === inquiryData.farmerId ? inquiryData.consumerId : inquiryData.farmerId;
   const actorName = uid === inquiryData.farmerId ? inquiryData.farmerName : inquiryData.consumerName;
+  const isPreOrder = inquiryData.type === "preorder";
 
   createNotificationFireAndForget({
     notificationId: getInquiryNotificationId(inquiryId, "cancelled", recipientId),
     recipientId,
     actorId: uid,
     type: "inquiry",
-    title: "Transaction Cancelled",
-    body: `${actorName} cancelled the transaction for "${inquiryData.productName}".`,
+    title: isPreOrder ? "Pre-order Cancelled" : "Transaction Cancelled",
+    body: isPreOrder
+      ? `${actorName} cancelled the pre-order for "${inquiryData.productName}". The reserved quantity has been released.`
+      : `${actorName} cancelled the transaction for "${inquiryData.productName}".`,
     entityType: "inquiry",
     entityId: inquiryId,
     data: {
       inquiryId,
       eventType: "cancelled",
-      productId: inquiry.productId,
+      productId: inquiryData.productId,
       productName: inquiryData.productName,
+      type: inquiryData.type,
     },
   });
 }

@@ -7,6 +7,7 @@ import {
   deleteProduct,
   toggleProductAvailability,
   updateProductStock,
+  markProductAsAvailable,
 } from "./product.service.js";
 
 export async function getMarketplaceController(req, res, next) {
@@ -109,6 +110,19 @@ export async function updateProductStockController(req, res, next) {
   try {
     const { stock } = req.body;
     const result = await updateProductStock(req.params.id, req.user.uid, stock);
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function markProductAsAvailableController(req, res, next) {
+  try {
+    const result = await markProductAsAvailable(req.params.id, req.user.uid);
 
     res.status(200).json({
       success: true,

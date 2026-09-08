@@ -1,4 +1,5 @@
 import { db } from "../../config/firebase.js";
+import { createNotificationFireAndForget, getInquiryNotificationId } from "../notifications/notification.service.js";
 
 const MAX_PAGE_SIZE = 50;
 const DEFAULT_PAGE_SIZE = 24;
@@ -191,6 +192,8 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
       ...product,
       createdAt: serializeTimestamp(product.createdAt),
       expiresAt: serializeTimestamp(product.expiresAt),
+      expectedAvailableDate: serializeTimestamp(product.expectedAvailableDate),
+      preOrderDeadline: serializeTimestamp(product.preOrderDeadline),
       farmer: formatFarmer(farmer),
       productRating: Number(rating.average ?? product.productRating ?? 0),
       reviewCount: Number(rating.count ?? product.reviewCount ?? 0),
@@ -235,6 +238,8 @@ export async function getProductById(productId) {
     ...productData,
     createdAt: serializeTimestamp(productData.createdAt),
     expiresAt: serializeTimestamp(productData.expiresAt),
+    expectedAvailableDate: serializeTimestamp(productData.expectedAvailableDate),
+    preOrderDeadline: serializeTimestamp(productData.preOrderDeadline),
     farmer,
     productRating: Number(
       productData.ratingSummary?.average ?? productData.productRating ?? 0,
@@ -261,6 +266,8 @@ export async function getFarmerProducts(farmerId) {
     ...doc.data(),
     createdAt: serializeTimestamp(doc.data().createdAt),
     expiresAt: serializeTimestamp(doc.data().expiresAt),
+    expectedAvailableDate: serializeTimestamp(doc.data().expectedAvailableDate),
+    preOrderDeadline: serializeTimestamp(doc.data().preOrderDeadline),
     productRating: Number(
       doc.data().ratingSummary?.average ?? doc.data().productRating ?? 0,
     ),
@@ -286,6 +293,10 @@ const PRODUCT_CREATE_FIELDS = [
   "images",
   "available",
   "durationHours",
+  "sellingMode",
+  "expectedAvailableDate",
+  "preOrderDeadline",
+  "preOrderLimit",
 ];
 
 const PRODUCT_UPDATE_FIELDS = [
@@ -298,6 +309,10 @@ const PRODUCT_UPDATE_FIELDS = [
   "images",
   "available",
   "durationHours",
+  "sellingMode",
+  "expectedAvailableDate",
+  "preOrderDeadline",
+  "preOrderLimit",
 ];
 
 const PROTECTED_PRODUCT_FIELDS = [
@@ -307,6 +322,7 @@ const PROTECTED_PRODUCT_FIELDS = [
   "ratingSummary",
   "productRating",
   "reviewCount",
+  "reservedQuantity",
 ];
 
 function sanitizeProductData(data, fields) {
@@ -407,6 +423,42 @@ export async function createProduct(farmerId, data) {
 
   const duration = parseDuration(fields.durationHours);
 
+  // --- Pre-order field validation ---
+  const sellingMode = fields.sellingMode === "preorder" ? "preorder" : "available";
+
+  let expectedAvailableDate = null;
+  let preOrderDeadline = null;
+  let preOrderLimit = null;
+
+  if (sellingMode === "preorder") {
+    if (!fields.expectedAvailableDate) {
+      throw createError("Expected availability date is required for pre-order products.", 400);
+    }
+    const ead = new Date(fields.expectedAvailableDate);
+    if (isNaN(ead.getTime()) || ead <= new Date()) {
+      throw createError("Expected availability date must be in the future.", 400);
+    }
+    expectedAvailableDate = ead;
+
+    if (!fields.preOrderDeadline) {
+      throw createError("Pre-order deadline is required for pre-order products.", 400);
+    }
+    const deadline = new Date(fields.preOrderDeadline);
+    if (isNaN(deadline.getTime()) || deadline <= new Date()) {
+      throw createError("Pre-order deadline must be in the future.", 400);
+    }
+    if (deadline >= ead) {
+      throw createError("Pre-order deadline must be before the expected availability date.", 400);
+    }
+    preOrderDeadline = deadline;
+
+    const limit = Number(fields.preOrderLimit);
+    if (isNaN(limit) || limit <= 0 || !Number.isInteger(limit)) {
+      throw createError("Pre-order limit must be a positive integer.", 400);
+    }
+    preOrderLimit = limit;
+  }
+
   const newRef = db.collection("products").doc();
 
   const productData = {
@@ -424,6 +476,11 @@ export async function createProduct(farmerId, data) {
     ratingSummary: { average: 0, count: 0 },
     createdAt: new Date(),
     updatedAt: new Date(),
+    sellingMode,
+    expectedAvailableDate,
+    preOrderDeadline,
+    preOrderLimit,
+    reservedQuantity: sellingMode === "preorder" ? 0 : null,
   };
 
   await newRef.set(productData);
@@ -483,6 +540,62 @@ export async function updateProduct(productId, farmerId, data) {
     fields.expiresAt = duration.expiresAt;
   }
 
+  // --- Pre-order field handling on update ---
+  if (fields.sellingMode !== undefined) {
+    const mode = fields.sellingMode === "preorder" ? "preorder" : "available";
+    fields.sellingMode = mode;
+
+    if (mode === "preorder") {
+      // Validate required pre-order fields
+      if (fields.expectedAvailableDate !== undefined) {
+        const ead = new Date(fields.expectedAvailableDate);
+        if (isNaN(ead.getTime()) || ead <= new Date()) {
+          throw createError("Expected availability date must be in the future.", 400);
+        }
+        fields.expectedAvailableDate = ead;
+      }
+
+      if (fields.preOrderDeadline !== undefined) {
+        const deadline = new Date(fields.preOrderDeadline);
+        if (isNaN(deadline.getTime()) || deadline <= new Date()) {
+          throw createError("Pre-order deadline must be in the future.", 400);
+        }
+        fields.preOrderDeadline = deadline;
+      }
+
+      if (fields.preOrderLimit !== undefined) {
+        const limit = Number(fields.preOrderLimit);
+        if (isNaN(limit) || limit <= 0 || !Number.isInteger(limit)) {
+          throw createError("Pre-order limit must be a positive integer.", 400);
+        }
+        fields.preOrderLimit = limit;
+
+        // Ensure reserved quantity does not exceed new limit
+        const product = await verifyProductOwnership(productId, farmerId);
+        const reserved = Number(product.reservedQuantity ?? 0);
+        if (reserved > limit) {
+          throw createError(
+            `Cannot set limit to ${limit}. ${reserved} units are already reserved.`,
+            400,
+          );
+        }
+      }
+
+      // Validate deadline < expectedAvailableDate if both are being changed
+      if (fields.preOrderDeadline && fields.expectedAvailableDate) {
+        if (fields.preOrderDeadline >= fields.expectedAvailableDate) {
+          throw createError("Pre-order deadline must be before the expected availability date.", 400);
+        }
+      }
+    } else {
+      // Switching away from preorder - clear pre-order fields
+      fields.expectedAvailableDate = null;
+      fields.preOrderDeadline = null;
+      fields.preOrderLimit = null;
+      fields.reservedQuantity = null;
+    }
+  }
+
   fields.updatedAt = new Date();
 
   await db.collection("products").doc(productId).update(fields);
@@ -525,4 +638,63 @@ export async function updateProductStock(productId, farmerId, stock) {
   });
 
   return { id: productId, stock: stockNum };
+}
+
+export async function markProductAsAvailable(productId, farmerId) {
+  const product = await verifyProductOwnership(productId, farmerId);
+
+  if (product.sellingMode !== "preorder") {
+    throw createError("Only pre-order products can be marked as available.", 400);
+  }
+
+  const updateData = {
+    sellingMode: "available",
+    expectedAvailableDate: null,
+    preOrderDeadline: null,
+    preOrderLimit: null,
+    reservedQuantity: null,
+    updatedAt: new Date(),
+  };
+
+  await db.collection("products").doc(productId).update(updateData);
+
+  // --- Notify consumers with reserved pre-orders ---
+  try {
+    const inquiriesSnap = await db
+      .collection("inquiries")
+      .where("productId", "==", productId)
+      .where("type", "==", "preorder")
+      .where("status", "==", "reserved")
+      .get();
+
+    for (const inquiryDoc of inquiriesSnap.docs) {
+      const inquiry = inquiryDoc.data();
+      if (!inquiry.consumerId) continue;
+
+      createNotificationFireAndForget({
+        notificationId: getInquiryNotificationId(
+          inquiryDoc.id,
+          "preorder_available",
+          inquiry.consumerId,
+        ),
+        recipientId: inquiry.consumerId,
+        actorId: farmerId,
+        type: "inquiry",
+        title: "Pre-order Product Available",
+        body: `Your pre-order for "${product.name ?? "a product"}" is now available! You can proceed with the transaction.`,
+        entityType: "inquiry",
+        entityId: inquiryDoc.id,
+        data: {
+          inquiryId: inquiryDoc.id,
+          eventType: "preorder_available",
+          productId,
+          productName: product.name ?? "Product",
+        },
+      });
+    }
+  } catch (err) {
+    console.warn("Failed to send pre-order availability notifications:", err);
+  }
+
+  return { id: productId, sellingMode: "available" };
 }
