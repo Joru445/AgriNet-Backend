@@ -5,6 +5,8 @@ import {
   requireActiveAccount,
   requireRole,
 } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   getMarketplaceController,
@@ -20,6 +22,8 @@ import {
 const router = Router();
 
 const farmerAuth = [authenticate, requireActiveAccount, requireRole("farmer")];
+const writeLimit = rateLimit({ max: env.rateLimit.writeMax });
+const deleteLimit = rateLimit({ max: env.rateLimit.destructiveMax });
 
 /*
  * ============================================================
@@ -37,10 +41,10 @@ router.get("/:id", getProductByIdController);
  * ============================================================
  */
 
-router.post("/", ...farmerAuth, createProductController);
-router.patch("/:id", ...farmerAuth, updateProductController);
-router.delete("/:id", ...farmerAuth, deleteProductController);
-router.patch("/:id/availability", ...farmerAuth, toggleProductAvailabilityController);
-router.patch("/:id/stock", ...farmerAuth, updateProductStockController);
+router.post("/", ...farmerAuth, writeLimit, createProductController);
+router.patch("/:id", ...farmerAuth, writeLimit, updateProductController);
+router.delete("/:id", ...farmerAuth, deleteLimit, deleteProductController);
+router.patch("/:id/availability", ...farmerAuth, writeLimit, toggleProductAvailabilityController);
+router.patch("/:id/stock", ...farmerAuth, writeLimit, updateProductStockController);
 
 export default router;

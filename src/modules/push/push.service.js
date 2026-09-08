@@ -40,15 +40,43 @@ export async function registerInstallation(uid, { fcmToken, installationId, plat
   const ref = installationsRef(uid).doc(installationId);
   const snap = await ref.get();
 
-  const existingCreatedAt = snap.exists ? snap.data().createdAt : new Date();
+  if (snap.exists) {
+    const existing = snap.data();
+    const existingCreatedAt = existing.createdAt || new Date();
 
-  await ref.set({
-    fcmToken,
-    platform: platform || "web",
-    userAgent: userAgent || "",
-    createdAt: existingCreatedAt,
-    lastSeenAt: new Date(),
-  });
+    // Skip write if token is unchanged — avoids unnecessary Firestore writes
+    // on repeated login/refresh with the same browser/device.
+    if (existing.fcmToken === fcmToken) {
+      // Only update lastSeenAt if it's stale (> 1 hour old)
+      const lastSeen = existing.lastSeenAt?.toMillis?.() || 0;
+      if (Date.now() - lastSeen > 3600000) {
+        await ref.set({
+          fcmToken,
+          platform: platform || existing.platform || "web",
+          userAgent: userAgent || existing.userAgent || "",
+          createdAt: existingCreatedAt,
+          lastSeenAt: new Date(),
+        }, { merge: true });
+      }
+      return { installationId };
+    }
+
+    await ref.set({
+      fcmToken,
+      platform: platform || "web",
+      userAgent: userAgent || "",
+      createdAt: existingCreatedAt,
+      lastSeenAt: new Date(),
+    });
+  } else {
+    await ref.set({
+      fcmToken,
+      platform: platform || "web",
+      userAgent: userAgent || "",
+      createdAt: new Date(),
+      lastSeenAt: new Date(),
+    });
+  }
 
   return { installationId };
 }
@@ -143,6 +171,9 @@ export async function sendPushNotification(recipientId, { title, body, data = {}
           title,
           body,
           data: stringifiedData,
+          // Deduplication tag: prevents duplicate browser notifications
+          // when the same message is delivered to multiple tokens on the same device.
+          tag: data.messageId ? `message-${data.messageId}` : undefined,
         },
         fcmOptions: { link: siteUrl },
       },

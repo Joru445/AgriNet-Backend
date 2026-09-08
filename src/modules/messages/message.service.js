@@ -1,11 +1,10 @@
-import { db, adminAuth } from "../../config/firebase.js";
+import { db } from "../../config/firebase.js";
 import { FieldValue } from "firebase-admin/firestore";
 import { sendNotificationPushOnly } from "../notifications/notification.service.js";
 
 const MAX_PAGE_SIZE = 50;
 const DEFAULT_PAGE_SIZE = 40;
 const MAX_TEXT_LENGTH = 5000;
-const ENCRYPTION_VERSION = 1;
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -67,11 +66,6 @@ function serializeMessage(doc) {
  * Validates conversation participation.
  * Atomically writes the message and updates conversation metadata.
  * Creates an idempotent notification for the recipient.
- *
- * E2E ENCRYPTION:
- * Accepts either plaintext `text` (legacy) or `ciphertext`+`iv`+`encryptionVersion`.
- * The backend NEVER decrypts message content.
- * For encrypted messages, lastMessage uses a generic indicator.
  */
 
 export async function sendMessage(uid, data) {
@@ -89,11 +83,6 @@ export async function sendMessage(uid, data) {
     quantity = null,
     inquiryStatus = null,
     replyTo = null,
-    replyToSnapshot = null,
-    // E2E encryption fields
-    ciphertext = null,
-    iv = null,
-    encryptionVersion = null,
   } = data;
 
   if (!conversationId || typeof conversationId !== "string") {
@@ -108,37 +97,20 @@ export async function sendMessage(uid, data) {
     throw createError(`Invalid message type "${messageType}".`, 400);
   }
 
-  // --- Validate encrypted message structure ---
-  const isEncrypted = Boolean(ciphertext && iv && encryptionVersion);
-
-  if (isEncrypted) {
-    // Encrypted message: validate cipher fields
-    if (typeof ciphertext !== "string" || ciphertext.length === 0) {
-      throw createError("Invalid ciphertext.", 400);
+  if (messageType === "text") {
+    if (typeof text !== "string") {
+      throw createError("Message text must be a string.", 400);
     }
-    if (typeof iv !== "string" || iv.length === 0) {
-      throw createError("Invalid IV.", 400);
-    }
-    if (encryptionVersion !== ENCRYPTION_VERSION) {
-      throw createError(`Unsupported encryption version ${encryptionVersion}.`, 400);
-    }
-  } else {
-    // Legacy plaintext message: validate text content
-    if (messageType === "text") {
-      if (typeof text !== "string") {
-        throw createError("Message text must be a string.", 400);
-      }
 
-      if (text.trim().length === 0) {
-        throw createError("Message text cannot be empty.", 400);
-      }
+    if (text.trim().length === 0) {
+      throw createError("Message text cannot be empty.", 400);
+    }
 
-      if (text.length > MAX_TEXT_LENGTH) {
-        throw createError(
-          `Message text cannot exceed ${MAX_TEXT_LENGTH} characters.`,
-          400,
-        );
-      }
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw createError(
+        `Message text cannot exceed ${MAX_TEXT_LENGTH} characters.`,
+        400,
+      );
     }
   }
 
@@ -208,18 +180,10 @@ export async function sendMessage(uid, data) {
     conversationId,
     senderId: uid,
     type: messageType,
+    text: text || "",
     read: false,
     createdAt: FieldValue.serverTimestamp(),
   };
-
-  // E2E: store ciphertext or plaintext (legacy)
-  if (isEncrypted) {
-    messageData.ciphertext = ciphertext;
-    messageData.iv = iv;
-    messageData.encryptionVersion = encryptionVersion;
-  } else {
-    messageData.text = text || "";
-  }
 
   if (imageUrl) messageData.imageUrl = imageUrl;
   if (imageId) messageData.imageId = imageId;
@@ -228,27 +192,12 @@ export async function sendMessage(uid, data) {
   if (inquiryStatus) messageData.inquiryStatus = inquiryStatus;
   if (replyTo) messageData.replyTo = replyTo;
 
-  // E2E: do not store plaintext replyToSnapshot
-  // The replyTo messageId is sufficient; client resolves the quoted content locally.
-
   // --- Build conversation update ---
-  // For encrypted messages, never store plaintext in lastMessage
   let lastMessageText;
-  if (isEncrypted) {
-    if (messageType === "image") {
-      lastMessageText = "\uD83D\uDCF7 \u25C8 Encrypted image";
-    } else if (messageType === "product_inquiry") {
-      lastMessageText = "\uD83D\uDCEC \u25C8 Encrypted inquiry";
-    } else {
-      lastMessageText = "\uD83D\uDD12 \u25C8 Encrypted message";
-    }
+  if (messageType === "image") {
+    lastMessageText = text ? `\u{1F4F7} ${text}` : "\u{1F4F7} Sent a photo";
   } else {
-    lastMessageText =
-      messageType === "image"
-        ? text
-          ? `\u{1F4F7} ${text}`
-          : "\u{1F4F7} Sent a photo"
-        : text || "Sent a message";
+    lastMessageText = text || "Sent a message";
   }
 
   // --- Atomic write: message + conversation update ---
@@ -279,11 +228,8 @@ export async function sendMessage(uid, data) {
       // Ignore lookup errors — use fallback name
     }
 
-    // E2E: never include plaintext in push notification body
     let notifBody;
-    if (isEncrypted) {
-      notifBody = "New message";
-    } else if (messageType === "image") {
+    if (messageType === "image") {
       notifBody = text ? `${text}` : "Sent a photo";
     } else if (messageType === "product_inquiry") {
       notifBody = text || "Sent a product inquiry";

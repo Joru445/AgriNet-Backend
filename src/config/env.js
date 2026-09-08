@@ -48,4 +48,12 @@ export const env = {
       "\n"
     ),
   },
+
+  rateLimit: {
+    windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 60_000,
+    max: Number(process.env.RATE_LIMIT_MAX) || 100,
+    writeMax: Number(process.env.RATE_LIMIT_WRITE_MAX) || 30,
+    messageMax: Number(process.env.RATE_LIMIT_MESSAGE_MAX) || 60,
+    destructiveMax: Number(process.env.RATE_LIMIT_DESTRUCTIVE_MAX) || 10,
+  },
 };

@@ -2,6 +2,8 @@ import { Router } from "express";
 
 import { authenticate } from "../../middleware/auth.middleware.js";
 import { requireActiveAccount } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   sendMessageController,
@@ -18,7 +20,7 @@ const auth = [authenticate, requireActiveAccount];
  * ============================================================
  */
 
-router.post("/", ...auth, sendMessageController);
+router.post("/", ...auth, rateLimit({ max: env.rateLimit.messageMax }), sendMessageController);
 
 /*
  * ============================================================

@@ -2,6 +2,8 @@ import { Router } from "express";
 
 import { authenticate } from "../../middleware/auth.middleware.js";
 import { requireActiveAccount } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   getInquiriesController,
@@ -18,6 +20,7 @@ import {
 const router = Router();
 
 const auth = [authenticate, requireActiveAccount];
+const writeLimit = rateLimit({ max: env.rateLimit.writeMax });
 
 /*
  * ============================================================
@@ -34,12 +37,12 @@ router.get("/:id", ...auth, getInquiryByIdController);
  * ============================================================
  */
 
-router.post("/accept", ...auth, acceptInquiryController);
-router.patch("/:id/start", ...auth, startTransactionController);
-router.patch("/:id/request-completion", ...auth, requestCompletionController);
-router.post("/:id/proof", ...auth, submitProofController);
-router.patch("/:id/confirm-completion", ...auth, confirmProofController);
-router.patch("/:id/reject-proof", ...auth, rejectProofController);
-router.patch("/:id/cancel", ...auth, cancelInquiryController);
+router.post("/accept", ...auth, writeLimit, acceptInquiryController);
+router.patch("/:id/start", ...auth, writeLimit, startTransactionController);
+router.patch("/:id/request-completion", ...auth, writeLimit, requestCompletionController);
+router.post("/:id/proof", ...auth, writeLimit, submitProofController);
+router.patch("/:id/confirm-completion", ...auth, writeLimit, confirmProofController);
+router.patch("/:id/reject-proof", ...auth, writeLimit, rejectProofController);
+router.patch("/:id/cancel", ...auth, writeLimit, cancelInquiryController);
 
 export default router;
