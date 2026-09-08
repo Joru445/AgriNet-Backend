@@ -3,6 +3,7 @@ import {
   createReport,
   getUserReports,
   listReports,
+  getReportById,
 } from "./report.service.js";
 
 function parsePagination(query) {
@@ -69,7 +70,17 @@ export async function getUserReportsController(req, res, next) {
 export async function listReportsController(req, res, next) {
   try {
     const { page, limit } = parsePagination(req.query);
-    const result = await listReports({ page, limit });
+    const { status, targetType, search, startDate, endDate } = req.query;
+
+    const result = await listReports({
+      page,
+      limit,
+      status: status || null,
+      targetType: targetType || null,
+      search: search || null,
+      startDate: startDate || null,
+      endDate: endDate || null,
+    });
 
     res.status(200).json({
       success: true,
@@ -80,6 +91,20 @@ export async function listReportsController(req, res, next) {
         limit: result.limit,
         totalPages: Math.ceil(result.total / result.limit),
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getReportByIdController(req, res, next) {
+  try {
+    const { reportId } = req.params;
+    const report = await getReportById(reportId);
+
+    res.status(200).json({
+      success: true,
+      data: report,
     });
   } catch (error) {
     next(error);

@@ -6,15 +6,23 @@ import {
   requireRole,
 } from "../../../middleware/authorization.middleware.js";
 
-import { changeProductAvailability } from "./product.controller.js";
+import {
+  listProducts,
+  getProduct,
+  changeProductAvailability,
+} from "./product.controller.js";
 
 const router = Router();
 
+const adminGuard = [authenticate, requireActiveAccount, requireRole("admin")];
+
+router.get("/", ...adminGuard, listProducts);
+
+router.get("/:id", ...adminGuard, getProduct);
+
 router.patch(
   "/:productId/availability",
-  authenticate,
-  requireActiveAccount,
-  requireRole("admin"),
+  ...adminGuard,
   changeProductAvailability,
 );
 

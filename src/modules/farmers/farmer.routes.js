@@ -1,11 +1,13 @@
 import { Router } from "express";
 
-import { authenticate } from "../../middleware/auth.middleware.js";
-
 import {
   getFarmersController,
   getFarmerByIdController,
 } from "./farmer.controller.js";
+
+import farmerDashboardRoutes from "./dashboard/dashboard.routes.js";
+import farmerMetricsRoutes from "./metrics/metrics.routes.js";
+import farmerVerificationRoutes from "./verification/verification.routes.js";
 
 const router = Router();
 
@@ -18,6 +20,10 @@ const router = Router();
  * authenticate middleware populates req.user when a valid token
  * is provided, enabling visibility filtering for private fields.
  */
+
+router.use("/dashboard", farmerDashboardRoutes);
+router.use("/dashboard", farmerMetricsRoutes);
+router.use("/verification", farmerVerificationRoutes);
 
 router.get("/", getFarmersController);
 

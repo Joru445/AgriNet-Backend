@@ -1,4 +1,19 @@
+import { db } from "../config/firebase.js";
+
 export function requireActiveAccount(req, res, next) {
+  // Check if suspension has expired and treat as active
+  if (req.user.status === "suspended" && req.user.suspension) {
+    const suspension = req.user.suspension;
+    if (suspension.expiresAt) {
+      const expiresAt = suspension.expiresAt?.toDate?.() ?? suspension.expiresAt;
+      if (expiresAt instanceof Date && expiresAt.getTime() <= Date.now()) {
+        // Suspension expired, treat as active
+        req.user.status = "active";
+        return next();
+      }
+    }
+  }
+
   if (req.user.status !== "active") {
     return res.status(403).json({
       success: false,
@@ -31,4 +46,43 @@ export function requireRole(...allowedRoles) {
 
     next();
   };
+}
+
+/**
+ * Middleware that requires the authenticated farmer to have
+ * verificationStatus === "approved".
+ *
+ * Must be used after authenticate and requireRole("farmer").
+ * Reads the farmer's verification status from Firestore.
+ */
+export async function requireVerifiedFarmer(req, res, next) {
+  try {
+    const farmerSnap = await db.collection("farmers").doc(req.user.uid).get();
+
+    if (!farmerSnap.exists) {
+      return res.status(403).json({
+        success: false,
+        message: "Farmer profile not found.",
+      });
+    }
+
+    const farmerData = farmerSnap.data();
+    const verificationStatus = farmerData.verificationStatus || "not_applied";
+
+    if (verificationStatus !== "approved") {
+      return res.status(403).json({
+        success: false,
+        message: "Your account must be verified to perform this action.",
+        verificationStatus,
+      });
+    }
+
+    next();
+  } catch (error) {
+    console.error("Verification check failed:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to verify account status.",
+    });
+  }
 }

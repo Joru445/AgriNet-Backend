@@ -41,6 +41,7 @@ export async function authenticate(req, res, next) {
       email: decodedToken.email || userData.email || null,
       role: userData.role,
       status: userData.status,
+      suspension: userData.suspension || null,
     };
 
     next();

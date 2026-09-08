@@ -1,6 +1,15 @@
 import { db } from "../../../config/firebase.js";
+import { createAuditLog } from "../audit/audit.service.js";
 
 const REPORT_STATUSES = ["pending", "reviewing", "resolved", "dismissed"];
+
+const VALID_TRANSITIONS = {
+  pending: ["reviewing", "resolved", "dismissed"],
+  reviewing: ["resolved", "dismissed"],
+  resolved: [],
+  dismissed: [],
+};
+
 const COMMENT_MAX_LENGTH = 2000;
 const RATE_LIMIT = 5;
 const RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -54,6 +63,16 @@ export async function updateReportStatus(reportId, status, requesterUid, adminNo
     throw createError("Report not found.", 404);
   }
 
+  const currentStatus = reportSnapshot.data().status;
+
+  const allowed = VALID_TRANSITIONS[currentStatus] || [];
+  if (!allowed.includes(status)) {
+    throw createError(
+      `Cannot transition from "${currentStatus}" to "${status}".`,
+      400,
+    );
+  }
+
   const updateData = {
     status,
     updatedAt: new Date(),
@@ -66,16 +85,31 @@ export async function updateReportStatus(reportId, status, requesterUid, adminNo
   if (status === "resolved" || status === "dismissed") {
     updateData.resolvedAt = new Date();
     updateData.resolvedBy = requesterUid;
-  } else {
-    updateData.resolvedAt = null;
-    updateData.resolvedBy = null;
   }
 
   await reportRef.update(updateData);
 
+  const actionMap = {
+    reviewing: "report_under_review",
+    resolved: "report_resolved",
+    dismissed: "report_dismissed",
+  };
+
+  createAuditLog({
+    adminId: requesterUid,
+    action: actionMap[status] || `report_${status}`,
+    targetType: "report",
+    targetId: reportId,
+    metadata: { previousStatus: currentStatus, newStatus: status },
+  });
+
   return {
     id: reportId,
-    status,
+    ...reportSnapshot.data(),
+    ...updateData,
+    createdAt: serializeTimestamp(reportSnapshot.data().createdAt),
+    updatedAt: updateData.updatedAt,
+    resolvedAt: updateData.resolvedAt || null,
   };
 }
 
@@ -244,26 +278,56 @@ export async function getUserReports(actorUid, { page = 1, limit: pageSize = 20 
 
 /*
  * ============================================================
- * GET ALL REPORTS (ADMIN)
+ * GET ALL REPORTS (ADMIN) — SERVER-SIDE FILTERED
  * ============================================================
  */
 
-export async function listReports({ page = 1, limit: pageSize = 50 } = {}) {
+export async function listReports({
+  page = 1,
+  limit: pageSize = 50,
+  status = null,
+  targetType = null,
+  search = null,
+  startDate = null,
+  endDate = null,
+} = {}) {
   const offset = (page - 1) * pageSize;
 
+  let query = db.collection("reports");
+  let countQuery = db.collection("reports");
+
+  if (status && REPORT_STATUSES.includes(status)) {
+    query = query.where("status", "==", status);
+    countQuery = countQuery.where("status", "==", status);
+  }
+
+  if (targetType && ["user", "product"].includes(targetType)) {
+    query = query.where("targetType", "==", targetType);
+    countQuery = countQuery.where("targetType", "==", targetType);
+  }
+
+  if (startDate) {
+    const start = new Date(startDate);
+    if (!Number.isNaN(start.getTime())) {
+      query = query.where("createdAt", ">=", start);
+      countQuery = countQuery.where("createdAt", ">=", start);
+    }
+  }
+
+  if (endDate) {
+    const end = new Date(endDate);
+    if (!Number.isNaN(end.getTime())) {
+      query = query.where("createdAt", "<=", end);
+      countQuery = countQuery.where("createdAt", "<=", end);
+    }
+  }
+
   const [snapshot, countSnapshot] = await Promise.all([
-    db
-      .collection("reports")
-      .orderBy("createdAt", "desc")
-      .offset(offset)
-      .limit(pageSize)
-      .get(),
-    db.collection("reports").count().get(),
+    query.orderBy("createdAt", "desc").offset(offset).limit(pageSize).get(),
+    countQuery.count().get(),
   ]);
 
-  const total = countSnapshot.data().count;
-
-  const items = snapshot.docs.map((doc) => ({
+  let items = snapshot.docs.map((doc) => ({
     id: doc.id,
     ...doc.data(),
     createdAt: serializeTimestamp(doc.data().createdAt),
@@ -271,5 +335,110 @@ export async function listReports({ page = 1, limit: pageSize = 50 } = {}) {
     resolvedAt: serializeTimestamp(doc.data().resolvedAt),
   }));
 
+  if (search && typeof search === "string" && search.trim()) {
+    const keyword = search.trim().toLowerCase();
+    items = items.filter((item) => {
+      const reason = (item.reason || "").toLowerCase();
+      const description = (item.description || "").toLowerCase();
+      const reporterName = (item.reporterName || "").toLowerCase();
+      const reporterUsername = (item.reporterUsername || "").toLowerCase();
+      const reportedUserName = (item.reportedUserName || "").toLowerCase();
+      const targetTitle = (item.targetTitle || "").toLowerCase();
+
+      return (
+        reason.includes(keyword)
+        || description.includes(keyword)
+        || reporterName.includes(keyword)
+        || reporterUsername.includes(keyword)
+        || reportedUserName.includes(keyword)
+        || targetTitle.includes(keyword)
+      );
+    });
+  }
+
+  const total = countSnapshot.data().count;
+
   return { items, total, page, limit: pageSize };
+}
+
+/*
+ * ============================================================
+ * GET REPORT BY ID (ADMIN) — WITH TARGET ENRICHMENT
+ * ============================================================
+ */
+
+export async function getReportById(reportId) {
+  if (!reportId) {
+    throw createError("Report ID is required.", 400);
+  }
+
+  const reportSnapshot = await db.collection("reports").doc(reportId).get();
+
+  if (!reportSnapshot.exists) {
+    throw createError("Report not found.", 404);
+  }
+
+  const reportData = reportSnapshot.data();
+  const report = {
+    id: reportSnapshot.id,
+    ...reportData,
+    createdAt: serializeTimestamp(reportData.createdAt),
+    updatedAt: serializeTimestamp(reportData.updatedAt),
+    resolvedAt: serializeTimestamp(reportData.resolvedAt),
+  };
+
+  let reportedUser = null;
+  let targetProduct = null;
+
+  const enrichmentTasks = [];
+
+  if (reportData.reportedUserId) {
+    enrichmentTasks.push(
+      db.collection("users").doc(reportData.reportedUserId).get()
+        .then((snap) => {
+          if (snap.exists) {
+            const d = snap.data();
+            reportedUser = {
+              uid: snap.id,
+              fullname: d.fullname || null,
+              username: d.username || null,
+              role: d.role || null,
+              status: d.status || "active",
+              verificationStatus: d.verificationStatus || null,
+              verified: d.verified || false,
+            };
+          }
+        })
+        .catch(() => {}),
+    );
+  }
+
+  if (reportData.targetType === "product" && reportData.targetId) {
+    enrichmentTasks.push(
+      db.collection("products").doc(reportData.targetId).get()
+        .then((snap) => {
+          if (snap.exists) {
+            const d = snap.data();
+            targetProduct = {
+              id: snap.id,
+              title: d.title || null,
+              category: d.category || null,
+              available: d.available !== false,
+              sellingMode: d.sellingMode || null,
+              farmerId: d.farmerId || null,
+              preOrderLimit: d.preOrderLimit || null,
+              reservedQuantity: d.reservedQuantity || 0,
+              expectedAvailability: d.expectedAvailability || null,
+            };
+          }
+        })
+        .catch(() => {}),
+    );
+  }
+
+  if (enrichmentTasks.length > 0) {
+    await Promise.all(enrichmentTasks);
+  }
+
+  return { ...report, reportedUser, targetProduct };
 }

@@ -11,9 +11,12 @@ import {
   createReportController,
   getUserReportsController,
   listReportsController,
+  getReportByIdController,
 } from "./report.controller.js";
 
 const router = Router();
+
+const adminGuard = [authenticate, requireActiveAccount, requireRole("admin")];
 
 /*
  * ============================================================
@@ -49,10 +52,20 @@ router.get(
 
 router.get(
   "/",
-  authenticate,
-  requireActiveAccount,
-  requireRole("admin"),
+  ...adminGuard,
   listReportsController,
+);
+
+/*
+ * ============================================================
+ * ADMIN — GET REPORT BY ID
+ * ============================================================
+ */
+
+router.get(
+  "/:reportId",
+  ...adminGuard,
+  getReportByIdController,
 );
 
 /*
@@ -63,9 +76,7 @@ router.get(
 
 router.patch(
   "/:reportId/status",
-  authenticate,
-  requireActiveAccount,
-  requireRole("admin"),
+  ...adminGuard,
   changeReportStatus,
 );
 

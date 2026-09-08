@@ -19,6 +19,17 @@ function serializeTimestamp(ts) {
   return ts?.toDate?.() ?? ts ?? null;
 }
 
+/**
+ * Derive the `verified` boolean from `verificationStatus`.
+ * verificationStatus === "approved" is the source of truth.
+ */
+function deriveVerified(verificationStatus, legacyVerified) {
+  if (verificationStatus) {
+    return verificationStatus === "approved";
+  }
+  return Boolean(legacyVerified);
+}
+
 function mergeFarmerData(userData, farmerData) {
   const merged = { ...userData };
 
@@ -28,7 +39,14 @@ function mergeFarmerData(userData, farmerData) {
 
   merged.rating = Number(farmerData?.rating ?? userData?.rating ?? 0);
   merged.reviewCount = Number(farmerData?.reviewCount ?? userData?.reviewCount ?? 0);
-  merged.verified = Boolean(farmerData?.verified || userData?.verified);
+
+  const verificationStatus =
+    farmerData?.verificationStatus || userData?.verificationStatus || null;
+  merged.verificationStatus = verificationStatus || "not_applied";
+  merged.verified = deriveVerified(
+    verificationStatus,
+    farmerData?.verified || userData?.verified,
+  );
 
   if (merged.createdAt) {
     merged.createdAt = serializeTimestamp(merged.createdAt);
@@ -50,6 +68,7 @@ export async function getFarmers() {
 
   usersSnap.forEach((doc) => {
     const data = doc.data();
+    const verificationStatus = data.verificationStatus || null;
     farmersMap.set(doc.id, {
       uid: doc.id,
       fullname: data.fullname || "",
@@ -64,7 +83,8 @@ export async function getFarmers() {
       bio: data.bio || "",
       rating: Number(data.rating || 0),
       reviewCount: Number(data.reviewCount || 0),
-      verified: Boolean(data.verified),
+      verificationStatus: verificationStatus || "not_applied",
+      verified: deriveVerified(verificationStatus, data.verified),
       createdAt: serializeTimestamp(data.createdAt),
     });
   });
@@ -77,6 +97,7 @@ export async function getFarmers() {
       const merged = mergeFarmerData(existing, farmerData);
       farmersMap.set(doc.id, merged);
     } else {
+      const verificationStatus = farmerData.verificationStatus || null;
       farmersMap.set(doc.id, {
         uid: doc.id,
         fullname: farmerData.fullname || "",
@@ -91,7 +112,8 @@ export async function getFarmers() {
         description: farmerData.description || "",
         rating: Number(farmerData.rating || 0),
         reviewCount: Number(farmerData.reviewCount || 0),
-        verified: Boolean(farmerData.verified),
+        verificationStatus: verificationStatus || "not_applied",
+        verified: deriveVerified(verificationStatus, farmerData.verified),
         createdAt: serializeTimestamp(farmerData.createdAt),
       });
     }

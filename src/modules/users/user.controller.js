@@ -175,10 +175,13 @@ export async function updateUserStatusController(
   next,
 ) {
   try {
+    const { status, duration, durationPreset, reason } = req.body;
+
     const user = await updateUserStatus(
       req.params.uid,
-      req.body.status,
+      status,
       req.user.uid,
+      { duration, durationPreset, reason },
     );
 
     res.status(200).json({
