@@ -3,7 +3,7 @@ import { createAuditLog } from "../audit/audit.service.js";
 
 const REPORT_STATUSES = ["pending", "reviewing", "resolved", "dismissed"];
 
-const TARGET_TYPES = new Set(["user", "profile", "product", "review", "inquiry"]);
+const TARGET_TYPES = new Set(["user", "profile", "product", "review", "inquiry", "store", "message"]);
 
 const VALID_TRANSITIONS = {
   pending: ["reviewing", "resolved", "dismissed"],
@@ -315,7 +315,7 @@ export async function listReports({
     countQuery = countQuery.where("status", "==", status);
   }
 
-  if (targetType && ["user", "product"].includes(targetType)) {
+  if (targetType && ["user", "product", "store", "message"].includes(targetType)) {
     query = query.where("targetType", "==", targetType);
     countQuery = countQuery.where("targetType", "==", targetType);
   }
