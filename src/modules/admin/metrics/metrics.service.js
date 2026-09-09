@@ -16,6 +16,7 @@ const PRIORITY_CATEGORIES = [
   "herbs",
   "livestock",
   "poultry",
+  "meat",
   "seafood",
   "other",
 ];
