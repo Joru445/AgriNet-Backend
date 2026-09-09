@@ -1,5 +1,5 @@
 import { db } from "../../config/firebase.js";
-import { createNotificationFireAndForget } from "../notifications/notification.service.js";
+import { createNotificationFireAndForget, getSystemNotificationId } from "../notifications/notification.service.js";
 
 const USER_PAGE_SIZE = 100;
 
@@ -552,6 +552,7 @@ export async function updateUserStatus(
       ? `until ${expiresAt.toLocaleDateString()}`
       : "permanently";
     createNotificationFireAndForget({
+      notificationId: getSystemNotificationId(uid, "suspended"),
       recipientId: uid,
       actorId: requesterUid,
       type: "system",
@@ -580,6 +581,7 @@ export async function updateUserStatus(
       // Notify the user
       const userName = userData.fullname || "User";
       createNotificationFireAndForget({
+        notificationId: getSystemNotificationId(uid, "lifted"),
         recipientId: uid,
         actorId: requesterUid,
         type: "system",

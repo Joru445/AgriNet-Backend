@@ -216,13 +216,22 @@ export async function sendMessage(uid, data) {
   await batch.commit();
 
   // --- Send push notification (best-effort, no Firestore document) ---
+  //
+  // DESIGN: Message notifications are FCM-only, NOT persisted to Firestore.
+  // The conversation is the source of truth for messages. Persisting every
+  // message notification would cause write amplification with no benefit —
+  // the conversation list already shows unread counts and last message preview.
+  // See sendNotificationPushOnly() in notification.service.js for details.
   if (recipientId && recipientId !== uid) {
-    // Look up sender display name for personalized notification
+    // Look up sender identity for personalized notification
     let senderName = "Someone";
+    let senderAvatar = null;
     try {
       const senderDoc = await db.collection("users").doc(uid).get();
       if (senderDoc.exists) {
-        senderName = senderDoc.data().fullname || senderDoc.data().username || "Someone";
+        const senderData = senderDoc.data();
+        senderName = senderData.fullname || senderData.username || "Someone";
+        senderAvatar = senderData.profilePicture || senderData.avatar || null;
       }
     } catch {
       // Ignore lookup errors — use fallback name
@@ -251,6 +260,7 @@ export async function sendMessage(uid, data) {
       data: {
         messageId: messageRef.id,
         conversationId,
+        senderAvatar: senderAvatar || undefined,
       },
     });
   }

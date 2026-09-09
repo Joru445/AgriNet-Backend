@@ -82,6 +82,8 @@ function serializeNotification(doc) {
     entityType: data.entityType ?? null,
     entityId: data.entityId ?? null,
     data: data.data ?? {},
+    senderAvatar: data.senderAvatar ?? null,
+    senderName: data.senderName ?? null,
     read: data.read,
     createdAt: serializeTimestamp(data.createdAt),
   };
@@ -99,6 +101,16 @@ export function getInquiryNotificationId(inquiryId, eventType, recipientId) {
 export function getReportNotificationId(reportId, eventType, recipientId) {
   if (!reportId || !eventType || !recipientId) return null;
   return `report_${reportId}_${eventType}_${recipientId}`;
+}
+
+export function getMessageNotificationId(conversationId, recipientId) {
+  if (!conversationId || !recipientId) return null;
+  return `message_${conversationId}_${recipientId}`;
+}
+
+export function getSystemNotificationId(recipientId, eventType) {
+  if (!recipientId || !eventType) return null;
+  return `system_${recipientId}_${eventType}`;
 }
 
 // ============================================================
@@ -155,6 +167,8 @@ export async function createNotification({
   entityType = null,
   entityId = null,
   data = {},
+  senderAvatar = null,
+  senderName = null,
 }) {
   validateNotificationData({
     recipientId,
@@ -177,78 +191,51 @@ export async function createNotification({
     createdAt: FieldValue.serverTimestamp(),
   };
 
+  if (senderAvatar) notificationData.senderAvatar = senderAvatar;
+  if (senderName) notificationData.senderName = senderName;
+
   const ref = notificationId
     ? db.collection("notifications").doc(notificationId)
     : db.collection("notifications").doc();
 
+  const isDuplicate = Boolean(notificationId);
+
   await ref.set(notificationData);
+
+  console.log(
+    `[Notification] eventKey=${ref.id} recipient=${recipientId} type=${type} created=true duplicate=${isDuplicate}`
+  );
 
   return ref.id;
 }
 
 // ============================================================
-// CREATE NOTIFICATION (FIRE-AND-FORGET)
+// SEND PUSH ONLY (NO FIRESTORE DOCUMENT)
 // ============================================================
 
 /**
- * Creates a notification without blocking the caller.
- * Failures are logged but do not affect the caller.
+ * Sends an FCM push notification WITHOUT creating a Firestore notification document.
  *
- * Checks recipient notification preferences before creating.
- * If the recipient has disabled the notification category,
- * the notification is not created and no push is sent.
- */
-export function createNotificationFireAndForget({
-  notificationId,
-  recipientId,
-  actorId,
-  type,
-  title,
-  body = "",
-  entityType = null,
-  entityId = null,
-  data = {},
-}) {
-  const category = getNotificationCategory(type);
-
-  checkNotificationPreference(recipientId, category)
-    .then((enabled) => {
-      if (!enabled) return;
-
-      return createNotification({
-        notificationId,
-        recipientId,
-        actorId,
-        type,
-        title,
-        body,
-        entityType,
-        entityId,
-        data,
-      }).then(() => {
-        sendPushNotification(recipientId, { title, body, data });
-      });
-    })
-    .catch((err) => {
-      console.warn("Failed to create notification:", err);
-    });
-}
-
-/**
- * Send an FCM push notification WITHOUT creating a Firestore notification document.
+ * DESIGN DECISION: Message notifications are FCM-only.
  *
- * Used for message events where we want real-time push delivery but do not want
- * to persist a notification document (message notifications are ephemeral — the
- * conversation is the source of truth).
+ * Reasoning:
+ * - Messages are ephemeral — the conversation is the source of truth
+ * - Messages have high volume — persisting each as a Firestore doc causes write amplification
+ * - The conversation list already shows unread counts and last message preview
+ * - FCM push is sufficient for real-time message delivery
+ * - Deterministic notification IDs are NOT needed (no Firestore doc to deduplicate)
  *
- * Checks recipient notification preferences before sending.
- * If the recipient has disabled the notification category, no push is sent.
+ * Other notification types (inquiry, transaction, review, etc.) DO persist a
+ * Firestore document via createNotificationFireAndForget() because:
+ * - They are lower volume
+ * - They appear in the in-app notification bell/list
+ * - They need read/unread tracking and pagination
  *
  * @param {Object} params
  * @param {string} params.recipientId - UID of the notification recipient
  * @param {string} params.type - Notification type (used for preference lookup)
- * @param {string} params.title - Push notification title
- * @param {string} params.body - Push notification body
+ * @param {string} params.title - Push notification title (e.g., sender name)
+ * @param {string} params.body - Push notification body (e.g., message preview)
  * @param {Object} [params.data] - Arbitrary data payload for deep-linking
  */
 export function sendNotificationPushOnly({
@@ -263,10 +250,70 @@ export function sendNotificationPushOnly({
   checkNotificationPreference(recipientId, category)
     .then((enabled) => {
       if (!enabled) return;
-      sendPushNotification(recipientId, { title, body, data });
+      sendPushNotification(recipientId, { title, data: { ...data, body } });
     })
     .catch((err) => {
       console.warn("Failed to send push notification:", err);
+    });
+}
+
+// ============================================================
+// CREATE NOTIFICATION (FIRE-AND-FORGET)
+// ============================================================
+
+/**
+ * Creates a notification without blocking the caller.
+ * Failures are logged but do not affect the caller.
+ *
+ * Checks recipient notification preferences before creating.
+ * If the recipient has disabled the notification category,
+ * the notification is not created and no push is sent.
+ *
+ * DESIGN: Used for inquiry, transaction, review, verification, and product
+ * notifications. These are persisted to Firestore for in-app display in the
+ * notification bell/list. Message notifications use sendNotificationPushOnly()
+ * instead — they are FCM-only because the conversation is the source of truth.
+ */
+export function createNotificationFireAndForget({
+  notificationId,
+  recipientId,
+  actorId,
+  type,
+  title,
+  body = "",
+  entityType = null,
+  entityId = null,
+  data = {},
+  senderAvatar = null,
+  senderName = null,
+}) {
+  const category = getNotificationCategory(type);
+
+  checkNotificationPreference(recipientId, category)
+    .then((enabled) => {
+      if (!enabled) return;
+
+      const pushData = { ...data, body, eventKey: notificationId || undefined };
+      sendPushNotification(recipientId, { title, data: pushData });
+
+      return createNotification({
+        notificationId,
+        recipientId,
+        actorId,
+        type,
+        title,
+        body,
+        entityType,
+        entityId,
+        data,
+        senderAvatar,
+        senderName,
+      }).catch((err) => {
+        console.warn("Failed to create notification document:", err);
+      });
+    })
+    .catch((err) => {
+      console.warn("Failed to create notification:", err);
     });
 }
 

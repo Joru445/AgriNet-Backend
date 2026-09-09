@@ -115,7 +115,7 @@ export async function removeInstallation(uid, installationId) {
  * Stale tokens (NOT_FOUND, invalid registration) are automatically
  * removed from the installations subcollection.
  */
-export async function sendPushNotification(recipientId, { title, body, data = {} }) {
+export async function sendPushNotification(recipientId, { title, data = {} }) {
   if (!recipientId || !title) {
     console.warn("[FCM] sendPushNotification skipped: missing recipientId or title");
     return;
@@ -153,28 +153,24 @@ export async function sendPushNotification(recipientId, { title, body, data = {}
 
     console.log(
       `[FCM] Sending push to recipient ${recipientId}: ` +
-      `${tokens.length} token(s), title="${title}"`
+      `${tokens.length} token(s), title="${title}", ` +
+      `eventKey=${data.eventKey || data.messageId || "none"}`
     );
 
     const siteUrl = env.cors.origins[0] || "https://agrinet.website";
 
+    const tag = data.messageId
+      ? `message-${data.messageId}`
+      : data.eventKey || "agrinet-notification";
+
     const stringifiedData = Object.fromEntries(
-      Object.entries(data).map(([k, v]) => [k, String(v)])
+      Object.entries({ ...data, tag }).map(([k, v]) => [k, String(v)])
     );
 
     const message = {
       tokens,
-      notification: { title, body },
       data: stringifiedData,
       webpush: {
-        notification: {
-          title,
-          body,
-          data: stringifiedData,
-          // Deduplication tag: prevents duplicate browser notifications
-          // when the same message is delivered to multiple tokens on the same device.
-          tag: data.messageId ? `message-${data.messageId}` : undefined,
-        },
         fcmOptions: { link: siteUrl },
       },
     };
