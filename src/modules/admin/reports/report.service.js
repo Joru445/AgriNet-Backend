@@ -3,6 +3,8 @@ import { createAuditLog } from "../audit/audit.service.js";
 
 const REPORT_STATUSES = ["pending", "reviewing", "resolved", "dismissed"];
 
+const TARGET_TYPES = new Set(["user", "profile", "product", "review", "inquiry"]);
+
 const VALID_TRANSITIONS = {
   pending: ["reviewing", "resolved", "dismissed"],
   reviewing: ["resolved", "dismissed"],
@@ -122,10 +124,6 @@ export async function updateReportStatus(reportId, status, requesterUid, adminNo
 export async function createReport(actorUid, data = {}) {
   const {
     reportedUserId,
-    reporterName = "",
-    reporterUsername = "",
-    reporterEmail = "",
-    reporterRole = "",
     reportedUserName = "",
     reportedUserUsername = "",
     reportedUserRole = "",
@@ -147,9 +145,25 @@ export async function createReport(actorUid, data = {}) {
     throw createError("Report reason is required.", 400);
   }
 
+  if (targetType && !TARGET_TYPES.has(targetType)) {
+    throw createError("Invalid target type.", 400);
+  }
+
   if (actorUid === reportedUserId) {
     throw createError("You cannot report yourself.", 400);
   }
+
+  /*
+   * Reporter identity is derived server-side from the verified user document
+   * so the report's provenance cannot be forged by the client.
+   */
+  const reporterSnap = await db.collection("users").doc(actorUid).get();
+  const reporter = reporterSnap.exists ? reporterSnap.data() : {};
+
+  const reporterName = reporter.fullname || "";
+  const reporterUsername = reporter.username || "";
+  const reporterEmail = reporter.email || "";
+  const reporterRole = reporter.role || "";
 
   if (description && description.length > COMMENT_MAX_LENGTH) {
     throw createError(`Description must be at most ${COMMENT_MAX_LENGTH} characters.`, 400);

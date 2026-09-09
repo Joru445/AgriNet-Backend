@@ -610,25 +610,33 @@ export async function confirmProof(inquiryId, uid) {
       throw createError("Transaction quantity is missing or invalid.", 400);
     }
 
-    const productRef = db.collection("products").doc(productId);
-    const productSnap = await transaction.get(productRef);
+    /*
+     * Pre-order inventory was committed at reservation time (reservedQuantity)
+     * and folded into the sellable stock when the farmer marked the product
+     * available, so completing a pre-order must not deduct stock again.
+     * Standard products deduct stock at completion.
+     */
+    if (inquiry.type !== "preorder") {
+      const productRef = db.collection("products").doc(productId);
+      const productSnap = await transaction.get(productRef);
 
-    if (!productSnap.exists) {
-      throw createError("The product associated with this transaction no longer exists.", 404);
+      if (!productSnap.exists) {
+        throw createError("The product associated with this transaction no longer exists.", 404);
+      }
+
+      const productData = productSnap.data();
+
+      if (!Number.isInteger(productData.stock) || productData.stock < quantity) {
+        throw createError(`Insufficient stock. Only ${productData.stock ?? 0} units remaining.`, 400);
+      }
+
+      const newStock = productData.stock - quantity;
+
+      transaction.update(productRef, {
+        stock: newStock,
+        available: newStock > 0,
+      });
     }
-
-    const productData = productSnap.data();
-
-    if (!Number.isInteger(productData.stock) || productData.stock < quantity) {
-      throw createError(`Insufficient stock. Only ${productData.stock ?? 0} units remaining.`, 400);
-    }
-
-    const newStock = productData.stock - quantity;
-
-    transaction.update(productRef, {
-      stock: newStock,
-      available: newStock > 0,
-    });
 
     transaction.update(inquiryRef, {
       status: "completed",

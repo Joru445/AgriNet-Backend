@@ -5,6 +5,8 @@ import {
   requireActiveAccount,
   requireRole,
 } from "../../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../../middleware/rate-limit.middleware.js";
+import { env } from "../../../config/env.js";
 
 import {
   getMyVerificationController,
@@ -33,6 +35,7 @@ router.post(
   authenticate,
   requireActiveAccount,
   requireRole("farmer"),
+  rateLimit({ max: env.rateLimit.writeMax }),
   submitVerificationController,
 );
 

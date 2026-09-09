@@ -2,6 +2,8 @@ import { Router } from "express";
 
 import { authenticate } from "../../middleware/auth.middleware.js";
 import { requireActiveAccount } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   submitTransactionReviewController,
@@ -25,6 +27,7 @@ router.post(
   "/",
   authenticate,
   requireActiveAccount,
+  rateLimit({ max: env.rateLimit.writeMax }),
   submitTransactionReviewController,
 );
 

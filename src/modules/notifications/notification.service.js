@@ -381,7 +381,6 @@ export async function markAllNotificationsRead(uid) {
 
   // Firestore batches are capped at 500 operations. Loop in pages of
   // MAX_PAGE_SIZE to handle users with any number of unread notifications.
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     let ref = db
       .collection("notifications")

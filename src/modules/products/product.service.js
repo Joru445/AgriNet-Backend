@@ -647,11 +647,22 @@ export async function markProductAsAvailable(productId, farmerId) {
     throw createError("Only pre-order products can be marked as available.", 400);
   }
 
+  /*
+   * Reserved units are already committed to consumers, so they leave the
+   * sellable stock when the pre-order flips to "available". Without this,
+   * the farmer could sell the reserved capacity again to new buyers, and
+   * stock-based availability checks would over-count.
+   */
+  const reservedQuantity = Number(product.reservedQuantity ?? 0);
+  const currentStock = Number(product.stock ?? 0);
+  const committedStock = Math.max(0, currentStock - reservedQuantity);
+
   const updateData = {
     sellingMode: "available",
     expectedAvailableDate: null,
     preOrderDeadline: null,
     preOrderLimit: null,
+    stock: committedStock,
     reservedQuantity: null,
     updatedAt: new Date(),
   };
@@ -665,6 +676,7 @@ export async function markProductAsAvailable(productId, farmerId) {
       .where("productId", "==", productId)
       .where("type", "==", "preorder")
       .where("status", "==", "reserved")
+      .limit(5000)
       .get();
 
     for (const inquiryDoc of inquiriesSnap.docs) {

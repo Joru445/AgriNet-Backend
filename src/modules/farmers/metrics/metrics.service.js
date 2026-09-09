@@ -9,18 +9,6 @@ import {
 
 const MAX_TIME_SERIES_DOCS = 1500;
 
-const PRIORITY_CATEGORIES = [
-  "vegetables",
-  "fruits",
-  "grains",
-  "root crops",
-  "herbs",
-  "livestock",
-  "poultry",
-  "seafood",
-  "other",
-];
-
 const INQUIRY_STATUSES = [
   "pending",
   "accepted",
@@ -33,11 +21,6 @@ const INQUIRY_STATUSES = [
 function getDocTimestamp(value) {
   if (!value) return null;
   return value.toDate ? value.toDate() : new Date(value);
-}
-
-async function getCount(ref) {
-  const snapshot = await ref.count().get();
-  return snapshot.data().count;
 }
 
 /*
@@ -108,9 +91,11 @@ export async function farmerInquiryAnalytics(farmerId, query) {
  * ============================================================
  */
 export async function farmerProductAnalytics(farmerId) {
+  // Bounded read; counts are approximate past the cap.
   const snapshot = await db
     .collection("products")
     .where("farmerId", "==", farmerId)
+    .limit(2000)
     .get();
 
   const counts = {};

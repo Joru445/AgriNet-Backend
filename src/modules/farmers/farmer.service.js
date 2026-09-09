@@ -4,7 +4,7 @@ const PRIVATE_FIELDS = ["email", "phone"];
 const DEFAULT_VISIBILITY = "private";
 
 function applyVisibility(data, requesterUid) {
-  if (!requesterUid || requesterUid === data.uid) return data;
+  if (requesterUid && requesterUid === data.uid) return data;
   const vis = data.profileVisibility || {};
   const result = { ...data };
   for (const field of PRIVATE_FIELDS) {
@@ -119,7 +119,10 @@ export async function getFarmers() {
     }
   });
 
-  return [...farmersMap.values()];
+  const farmers = [...farmersMap.values()];
+
+  // Public listing: never expose email/phone (PRIVATE_FIELDS).
+  return farmers.map((farmer) => applyVisibility(farmer, null));
 }
 
 export async function getFarmerById(uid, requesterUid) {

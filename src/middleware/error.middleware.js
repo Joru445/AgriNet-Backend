@@ -1,3 +1,4 @@
+// eslint-disable-next-line no-unused-vars -- Express requires a 4-arity signature to recognize error middleware
 export function errorHandler(err, req, res, next) {
   console.error(err);
 

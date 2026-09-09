@@ -6,6 +6,8 @@ import {
   requireRole,
   requireSelf,
 } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   createUserController,
@@ -92,6 +94,7 @@ router.patch(
   "/me/profile",
   authenticate,
   requireActiveAccount,
+  rateLimit({ max: env.rateLimit.writeMax }),
   updateMyProfileController,
 );
 
@@ -125,6 +128,7 @@ router.patch(
   authenticate,
   requireActiveAccount,
   requireSelf,
+  rateLimit({ max: env.rateLimit.writeMax }),
   updateUserController,
 );
 

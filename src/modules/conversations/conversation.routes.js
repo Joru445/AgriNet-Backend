@@ -2,6 +2,8 @@ import { Router } from "express";
 
 import { authenticate } from "../../middleware/auth.middleware.js";
 import { requireActiveAccount } from "../../middleware/authorization.middleware.js";
+import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { env } from "../../config/env.js";
 
 import {
   getConversationsController,
@@ -29,7 +31,7 @@ router.get("/:id", ...auth, getConversationByIdController);
  * ============================================================
  */
 
-router.post("/", ...auth, findOrCreateConversationController);
-router.patch("/:id/read", ...auth, markConversationAsReadController);
+router.post("/", ...auth, rateLimit({ max: env.rateLimit.writeMax }), findOrCreateConversationController);
+router.patch("/:id/read", ...auth, rateLimit({ max: env.rateLimit.messageMax }), markConversationAsReadController);
 
 export default router;

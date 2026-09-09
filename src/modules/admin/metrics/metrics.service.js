@@ -32,11 +32,6 @@ function normalizeCategory(category) {
   return "other";
 }
 
-async function getCount(ref) {
-  const snapshot = await ref.count().get();
-  return snapshot.data().count;
-}
-
 /**
  * Fetch documents within a createdAt range (windowed, bounded) and fold them
  * into per-bucket counts. Returns the per-bucket series plus a `truncated`
@@ -187,7 +182,9 @@ export async function adminTransactionAnalytics(query) {
  * would miss.
  */
 export async function adminCategoryDistribution() {
-  const snapshot = await db.collection("products").get();
+  // Bounded read; counts are approximate past the cap. Avoids unbounded
+  // scans of the products collection on every dashboard load.
+  const snapshot = await db.collection("products").limit(5000).get();
 
   const counts = {};
   snapshot.forEach((doc) => {

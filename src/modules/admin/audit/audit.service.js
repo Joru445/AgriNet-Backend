@@ -14,15 +14,6 @@ const VALID_AUDIT_ACTIONS = [
   "report_dismissed",
 ];
 
-function createError(message, statusCode) {
-  const error = new Error(message);
-  error.statusCode = statusCode;
-  if (statusCode < 500) {
-    error.expose = true;
-  }
-  return error;
-}
-
 function serializeTimestamp(ts) {
   return ts?.toDate?.() ?? ts ?? null;
 }
