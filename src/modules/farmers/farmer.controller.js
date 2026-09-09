@@ -2,7 +2,8 @@ import { getFarmers, getFarmerById } from "./farmer.service.js";
 
 export async function getFarmersController(req, res, next) {
   try {
-    const farmers = await getFarmers();
+    const hasProducts = req.query.hasProducts === "true";
+    const farmers = await getFarmers({ hasProducts });
 
     res.status(200).json({
       success: true,

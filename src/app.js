@@ -7,6 +7,7 @@ import { env } from "./config/env.js";
 
 import healthRoutes from "./modules/health/health.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
+import webauthnRoutes from "./modules/webauthn/webauthn.routes.js";
 
 import adminRoutes from "./modules/admin/admin.routes.js";
 import userRoutes from "./modules/users/user.routes.js";
@@ -54,6 +55,7 @@ if (env.nodeEnv === "development") {
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/webauthn", webauthnRoutes);
 
 app.use("/api/admin", adminRoutes);
 app.use("/api/users", userRoutes);

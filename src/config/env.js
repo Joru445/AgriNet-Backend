@@ -32,6 +32,23 @@ if (nodeEnv === "production" && corsOrigins.length === 0) {
   );
 }
 
+const webauthnRpId = process.env.WEBAUTHN_RP_ID || "localhost";
+const webauthnOrigin = process.env.WEBAUTHN_ORIGIN || "http://localhost:5173";
+
+if (nodeEnv === "production") {
+  if (webauthnRpId === "localhost") {
+    throw new Error(
+      "WEBAUTHN_RP_ID must not be localhost in production."
+    );
+  }
+
+  if (webauthnOrigin.startsWith("http://")) {
+    throw new Error(
+      "WEBAUTHN_ORIGIN must use HTTPS in production."
+    );
+  }
+}
+
 export const env = {
   port: process.env.PORT || 5000,
   nodeEnv,
@@ -55,5 +72,11 @@ export const env = {
     writeMax: Number(process.env.RATE_LIMIT_WRITE_MAX) || 30,
     messageMax: Number(process.env.RATE_LIMIT_MESSAGE_MAX) || 60,
     destructiveMax: Number(process.env.RATE_LIMIT_DESTRUCTIVE_MAX) || 10,
+  },
+
+  webauthn: {
+    rpName: process.env.WEBAUTHN_RP_NAME || "AgriNet",
+    rpId: webauthnRpId,
+    origin: webauthnOrigin,
   },
 };

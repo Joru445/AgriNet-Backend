@@ -58,7 +58,7 @@ function mergeFarmerData(userData, farmerData) {
   return merged;
 }
 
-export async function getFarmers() {
+export async function getFarmers({ hasProducts = false } = {}) {
   const [usersSnap, farmersSnap] = await Promise.all([
     db.collection("users").where("role", "==", "farmer").limit(500).get(),
     db.collection("farmers").limit(500).get(),
@@ -119,7 +119,17 @@ export async function getFarmers() {
     }
   });
 
-  const farmers = [...farmersMap.values()];
+  let farmers = [...farmersMap.values()];
+
+  if (hasProducts) {
+    const productsSnap = await db.collection("products").where("available", "==", true).select("farmerId").get();
+    const farmerIdsWithProducts = new Set();
+    productsSnap.forEach((doc) => {
+      const fid = doc.data().farmerId;
+      if (fid) farmerIdsWithProducts.add(fid);
+    });
+    farmers = farmers.filter((f) => farmerIdsWithProducts.has(f.uid));
+  }
 
   // Public listing: never expose email/phone (PRIVATE_FIELDS).
   return farmers.map((farmer) => applyVisibility(farmer, null));
