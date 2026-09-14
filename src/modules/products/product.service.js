@@ -138,7 +138,60 @@ function formatFarmer(farmer) {
   };
 }
 
-export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cursor = null } = {}) {
+// Allowed marketplace filter values — keeps the whitelist tight so
+// arbitrary Firestore fields cannot be queried via user input.
+const ALLOWED_CATEGORIES = [
+  "fruits",
+  "vegetables",
+  "grains",
+  "livestocks",
+  "poultry",
+  "seafoods",
+  "root-crops",
+  "herbs",
+  "meats",
+];
+
+const ALLOWED_SELLING_MODES = ["available", "preorder"];
+
+export function parseMarketplaceFilters(query) {
+  const filters = {};
+
+  // category — equality filter
+  if (query.category) {
+    const cat = String(query.category).toLowerCase();
+    if (ALLOWED_CATEGORIES.includes(cat)) {
+      filters.category = cat;
+    }
+  }
+
+  // available — boolean filter
+  if (query.available !== undefined) {
+    const val = String(query.available).toLowerCase();
+    if (val === "true" || val === "1") {
+      filters.available = true;
+    } else if (val === "false" || val === "0") {
+      filters.available = false;
+    }
+  }
+
+  // sellingMode — equality filter
+  if (query.sellingMode) {
+    const mode = String(query.sellingMode).toLowerCase();
+    if (ALLOWED_SELLING_MODES.includes(mode)) {
+      filters.sellingMode = mode;
+    }
+  }
+
+  // farmerId — equality filter (used by admin/product management)
+  if (query.farmerId && typeof query.farmerId === "string") {
+    filters.farmerId = query.farmerId;
+  }
+
+  return filters;
+}
+
+export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cursor = null, filters = {} } = {}) {
   const effectiveLimit = Math.min(Math.max(1, pageSize), MAX_PAGE_SIZE);
 
   if (cursor && !decodeCursor(cursor)) {
@@ -147,14 +200,29 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
 
   const decoded = decodeCursor(cursor);
 
-  let ref = db
-    .collection("products")
-    .orderBy("createdAt", "desc")
-    .orderBy("__name__");
+  // Build the Firestore query with equality filters BEFORE ordering.
+  // Firestore allows equality filters on any field alongside an orderBy
+  // as long as the filtered field is not part of a range filter.
+  let ref = db.collection("products");
+
+  // Apply equality filters (these work with any orderBy)
+  if (filters.category !== undefined) {
+    ref = ref.where("category", "==", filters.category);
+  }
+  if (filters.available !== undefined) {
+    ref = ref.where("available", "==", filters.available);
+  }
+  if (filters.sellingMode !== undefined) {
+    ref = ref.where("sellingMode", "==", filters.sellingMode);
+  }
+  if (filters.farmerId !== undefined) {
+    ref = ref.where("farmerId", "==", filters.farmerId);
+  }
+
+  // Ordering and cursor pagination
+  ref = ref.orderBy("createdAt", "desc").orderBy("__name__");
 
   if (decoded) {
-    // Reconstruct a JS Date from stored milliseconds; Firestore Admin SDK
-    // accepts it and converts to a Timestamp for the query.
     const cursorDate = new Date(decoded.createdAtMs);
     ref = ref.startAfter(cursorDate, decoded.docId);
   }
@@ -250,18 +318,33 @@ export async function getProductById(productId) {
   };
 }
 
-export async function getFarmerProducts(farmerId) {
+export async function getFarmerProducts(farmerId, { cursor = null, limit: pageSize = 100 } = {}) {
   if (!farmerId || typeof farmerId !== "string") {
     throw createError("Invalid farmer ID.", 400);
   }
 
-  const snapshot = await db
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), 100);
+
+  let query = db
     .collection("products")
     .where("farmerId", "==", farmerId)
     .orderBy("createdAt", "desc")
-    .get();
+    .limit(pageSize + 1);
 
-  return snapshot.docs.map((doc) => ({
+  if (cursor) {
+    const cursorDoc = await db.collection("products").doc(cursor).get();
+    if (cursorDoc.exists) {
+      query = query.startAfter(cursorDoc);
+    }
+  }
+
+  const snapshot = await query.get();
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  const products = docs.map((doc) => ({
     id: doc.id,
     ...doc.data(),
     createdAt: serializeTimestamp(doc.data().createdAt),
@@ -275,6 +358,8 @@ export async function getFarmerProducts(farmerId) {
       doc.data().ratingSummary?.count ?? doc.data().reviewCount ?? 0,
     ),
   }));
+
+  return { products, cursor: nextCursor, hasMore };
 }
 
 /*
@@ -641,33 +726,54 @@ export async function updateProductStock(productId, farmerId, stock) {
 }
 
 export async function markProductAsAvailable(productId, farmerId) {
-  const product = await verifyProductOwnership(productId, farmerId);
+  const productRef = db.collection("products").doc(productId);
 
-  if (product.sellingMode !== "preorder") {
-    throw createError("Only pre-order products can be marked as available.", 400);
-  }
+  const result = await db.runTransaction(async (tx) => {
+    const productSnap = await tx.get(productRef);
 
-  /*
-   * Reserved units are already committed to consumers, so they leave the
-   * sellable stock when the pre-order flips to "available". Without this,
-   * the farmer could sell the reserved capacity again to new buyers, and
-   * stock-based availability checks would over-count.
-   */
-  const reservedQuantity = Number(product.reservedQuantity ?? 0);
-  const currentStock = Number(product.stock ?? 0);
-  const committedStock = Math.max(0, currentStock - reservedQuantity);
+    if (!productSnap.exists) {
+      throw createError("Product not found.", 404);
+    }
 
-  const updateData = {
-    sellingMode: "available",
-    expectedAvailableDate: null,
-    preOrderDeadline: null,
-    preOrderLimit: null,
-    stock: committedStock,
-    reservedQuantity: null,
-    updatedAt: new Date(),
-  };
+    const product = productSnap.data();
 
-  await db.collection("products").doc(productId).update(updateData);
+    if (product.farmerId !== farmerId) {
+      throw createError("You do not own this product.", 403);
+    }
+
+    if (product.sellingMode !== "preorder") {
+      throw createError("Only pre-order products can be marked as available.", 400);
+    }
+
+    /*
+     * Reserved units are already committed to consumers, so they leave the
+     * sellable stock when the pre-order flips to "available". Without this,
+     * the farmer could sell the reserved capacity again to new buyers, and
+     * stock-based availability checks would over-count.
+     *
+     * This is inside a transaction to prevent race conditions with concurrent
+     * confirmProof calls that decrement stock.
+     */
+    const reservedQuantity = Number(product.reservedQuantity ?? 0);
+    const currentStock = Number(product.stock ?? 0);
+    const committedStock = Math.max(0, currentStock - reservedQuantity);
+
+    const updateData = {
+      sellingMode: "available",
+      expectedAvailableDate: null,
+      preOrderDeadline: null,
+      preOrderLimit: null,
+      stock: committedStock,
+      reservedQuantity: null,
+      updatedAt: new Date(),
+    };
+
+    tx.update(productRef, updateData);
+
+    return { product, committedStock };
+  });
+
+  const { product } = result;
 
   // --- Notify consumers with reserved pre-orders ---
   try {

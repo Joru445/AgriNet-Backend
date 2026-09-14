@@ -20,8 +20,9 @@ function serializeTimestamp(ts) {
 
 /**
  * Deterministic notification ID for verification events.
+ * Exported for reuse by admin/farmers/farmer.service.js to avoid duplicate ID generators.
  */
-function getVerificationNotificationId(farmerId, eventType) {
+export function getVerificationNotificationId(farmerId, eventType) {
   return `verification_${farmerId}_${eventType}`;
 }
 
@@ -183,55 +184,54 @@ export async function approveFarmerVerification(farmerId, adminUid) {
   const farmerRef = db.collection("farmers").doc(farmerId);
   const userRef = db.collection("users").doc(farmerId);
 
-  const [farmerSnap, userSnap] = await Promise.all([
-    farmerRef.get(),
-    userRef.get(),
-  ]);
+  const { farmerData, userData, currentStatus } = await db.runTransaction(async (tx) => {
+    const [farmerSnap, userSnap] = await Promise.all([
+      tx.get(farmerRef),
+      tx.get(userRef),
+    ]);
 
-  if (!farmerSnap.exists && !userSnap.exists) {
-    throw createError("Farmer not found.", 404);
-  }
+    if (!farmerSnap.exists && !userSnap.exists) {
+      throw createError("Farmer not found.", 404);
+    }
 
-  const farmerData = farmerSnap.exists ? farmerSnap.data() : {};
-  const userData = userSnap.exists ? userSnap.data() : {};
-  const currentStatus =
-    farmerData.verificationStatus || userData.verificationStatus || "not_applied";
+    const farmerData = farmerSnap.exists ? farmerSnap.data() : {};
+    const userData = userSnap.exists ? userSnap.data() : {};
+    const currentStatus =
+      farmerData.verificationStatus || userData.verificationStatus || "not_applied";
 
-  if (currentStatus !== "pending") {
-    throw createError(
-      `Cannot approve a farmer with status "${currentStatus}". Only pending applications can be approved.`,
-      400,
-    );
-  }
+    if (currentStatus !== "pending") {
+      throw createError(
+        `Cannot approve a farmer with status "${currentStatus}". Only pending applications can be approved.`,
+        400,
+      );
+    }
 
-  const now = new Date();
-  const verificationData = {
-    verificationStatus: "approved",
-    verified: true,
-    verificationReviewedAt: now,
-    verificationReviewedBy: adminUid,
-    verificationRejectionReason: null,
-    updatedAt: now,
-  };
+    const now = new Date();
+    const verificationData = {
+      verificationStatus: "approved",
+      verified: true,
+      verificationReviewedAt: now,
+      verificationReviewedBy: adminUid,
+      verificationRejectionReason: null,
+      updatedAt: now,
+    };
 
-  const updates = [];
-  if (farmerSnap.exists) {
-    updates.push(farmerRef.update(verificationData));
-  }
-  if (userSnap.exists) {
-    updates.push(
-      userRef.update({
+    if (farmerSnap.exists) {
+      tx.update(farmerRef, verificationData);
+    }
+    if (userSnap.exists) {
+      tx.update(userRef, {
         verificationStatus: "approved",
         verified: true,
         verificationReviewedAt: now,
         verificationReviewedBy: adminUid,
         verificationRejectionReason: null,
         updatedAt: now,
-      }),
-    );
-  }
+      });
+    }
 
-  await Promise.all(updates);
+    return { farmerData, userData, currentStatus };
+  });
 
   createAuditLog({
     adminId: adminUid,
@@ -255,6 +255,7 @@ export async function approveFarmerVerification(farmerId, adminUid) {
     data: { verificationStatus: "approved" },
   });
 
+  const now = new Date();
   return {
     uid: farmerId,
     verificationStatus: "approved",
@@ -292,55 +293,54 @@ export async function rejectFarmerVerification(farmerId, adminUid, reason) {
   const farmerRef = db.collection("farmers").doc(farmerId);
   const userRef = db.collection("users").doc(farmerId);
 
-  const [farmerSnap, userSnap] = await Promise.all([
-    farmerRef.get(),
-    userRef.get(),
-  ]);
+  const { farmerData, userData, currentStatus } = await db.runTransaction(async (tx) => {
+    const [farmerSnap, userSnap] = await Promise.all([
+      tx.get(farmerRef),
+      tx.get(userRef),
+    ]);
 
-  if (!farmerSnap.exists && !userSnap.exists) {
-    throw createError("Farmer not found.", 404);
-  }
+    if (!farmerSnap.exists && !userSnap.exists) {
+      throw createError("Farmer not found.", 404);
+    }
 
-  const farmerData = farmerSnap.exists ? farmerSnap.data() : {};
-  const userData = userSnap.exists ? userSnap.data() : {};
-  const currentStatus =
-    farmerData.verificationStatus || userData.verificationStatus || "not_applied";
+    const farmerData = farmerSnap.exists ? farmerSnap.data() : {};
+    const userData = userSnap.exists ? userSnap.data() : {};
+    const currentStatus =
+      farmerData.verificationStatus || userData.verificationStatus || "not_applied";
 
-  if (currentStatus !== "pending") {
-    throw createError(
-      `Cannot reject a farmer with status "${currentStatus}". Only pending applications can be rejected.`,
-      400,
-    );
-  }
+    if (currentStatus !== "pending") {
+      throw createError(
+        `Cannot reject a farmer with status "${currentStatus}". Only pending applications can be rejected.`,
+        400,
+      );
+    }
 
-  const now = new Date();
-  const verificationData = {
-    verificationStatus: "rejected",
-    verified: false,
-    verificationReviewedAt: now,
-    verificationReviewedBy: adminUid,
-    verificationRejectionReason: trimmedReason,
-    updatedAt: now,
-  };
+    const now = new Date();
+    const verificationData = {
+      verificationStatus: "rejected",
+      verified: false,
+      verificationReviewedAt: now,
+      verificationReviewedBy: adminUid,
+      verificationRejectionReason: trimmedReason,
+      updatedAt: now,
+    };
 
-  const updates = [];
-  if (farmerSnap.exists) {
-    updates.push(farmerRef.update(verificationData));
-  }
-  if (userSnap.exists) {
-    updates.push(
-      userRef.update({
+    if (farmerSnap.exists) {
+      tx.update(farmerRef, verificationData);
+    }
+    if (userSnap.exists) {
+      tx.update(userRef, {
         verificationStatus: "rejected",
         verified: false,
         verificationReviewedAt: now,
         verificationReviewedBy: adminUid,
         verificationRejectionReason: trimmedReason,
         updatedAt: now,
-      }),
-    );
-  }
+      });
+    }
 
-  await Promise.all(updates);
+    return { farmerData, userData, currentStatus };
+  });
 
   createAuditLog({
     adminId: adminUid,
@@ -364,6 +364,7 @@ export async function rejectFarmerVerification(farmerId, adminUid, reason) {
     data: { verificationStatus: "rejected", reason: trimmedReason },
   });
 
+  const now = new Date();
   return {
     uid: farmerId,
     verificationStatus: "rejected",

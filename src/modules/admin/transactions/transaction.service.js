@@ -138,8 +138,11 @@ export async function listAdminTransactions({
   query = query.orderBy(sortField, sortOrder === "asc" ? "asc" : "desc");
   query = query.orderBy("__name__", "asc");
 
+  const isSearchActive = !!(search && search.trim());
+  const fetchSize = isSearchActive ? pageSize * 3 : pageSize;
+
   const [snapshot, countSnapshot] = await Promise.all([
-    query.offset(offset).limit(pageSize + 1).get(),
+    query.offset(offset).limit(fetchSize + 1).get(),
     countQuery.count().get(),
   ]);
 
@@ -209,7 +212,7 @@ export async function listAdminTransactions({
     };
   });
 
-  if (search && search.trim()) {
+  if (isSearchActive) {
     const searchLower = search.toLowerCase().trim();
     inquiries = inquiries.filter(
       (i) =>
@@ -220,7 +223,7 @@ export async function listAdminTransactions({
         (i.consumer?.username || "").toLowerCase().includes(searchLower) ||
         (i.farmerSnapshot?.fullname || "").toLowerCase().includes(searchLower) ||
         (i.consumerSnapshot?.fullname || "").toLowerCase().includes(searchLower),
-    );
+    ).slice(0, pageSize);
   }
 
   return {
@@ -230,6 +233,7 @@ export async function listAdminTransactions({
     limit: pageSize,
     totalPages: Math.ceil(total / pageSize),
     hasMore,
+    isSearchActive,
   };
 }
 

@@ -259,23 +259,30 @@ export async function createReport(actorUid, data = {}) {
  * ============================================================
  */
 
-export async function getUserReports(actorUid, { page = 1, limit: pageSize = 20 } = {}) {
+export async function getUserReports(actorUid, { page = 1, limit: pageSize = 20, status = null, targetId = null } = {}) {
   const offset = (page - 1) * pageSize;
 
-  const snapshot = await db
+  let query = db
     .collection("reports")
-    .where("reporterId", "==", actorUid)
-    .orderBy("createdAt", "desc")
-    .offset(offset)
-    .limit(pageSize)
-    .get();
+    .where("reporterId", "==", actorUid);
+  let countQuery = db
+    .collection("reports")
+    .where("reporterId", "==", actorUid);
 
-  // Get total count for pagination metadata
-  const countSnapshot = await db
-    .collection("reports")
-    .where("reporterId", "==", actorUid)
-    .count()
-    .get();
+  if (status && REPORT_STATUSES.includes(status)) {
+    query = query.where("status", "==", status);
+    countQuery = countQuery.where("status", "==", status);
+  }
+
+  if (targetId && typeof targetId === "string") {
+    query = query.where("targetId", "==", targetId);
+    countQuery = countQuery.where("targetId", "==", targetId);
+  }
+
+  const [snapshot, countSnapshot] = await Promise.all([
+    query.orderBy("createdAt", "desc").offset(offset).limit(pageSize).get(),
+    countQuery.count().get(),
+  ]);
 
   const total = countSnapshot.data().count;
 
@@ -306,6 +313,7 @@ export async function listReports({
   endDate = null,
 } = {}) {
   const offset = (page - 1) * pageSize;
+  const isSearchActive = !!(search && typeof search === "string" && search.trim());
 
   let query = db.collection("reports");
   let countQuery = db.collection("reports");
@@ -336,8 +344,13 @@ export async function listReports({
     }
   }
 
+  // When search is active, fetch extra documents so that after client-side
+  // filtering the page is still reasonably full.  The total remains the
+  // Firestore-only count (approximate while search is active).
+  const fetchSize = isSearchActive ? pageSize * 3 : pageSize;
+
   const [snapshot, countSnapshot] = await Promise.all([
-    query.orderBy("createdAt", "desc").offset(offset).limit(pageSize).get(),
+    query.orderBy("createdAt", "desc").offset(offset).limit(fetchSize).get(),
     countQuery.count().get(),
   ]);
 
@@ -349,7 +362,7 @@ export async function listReports({
     resolvedAt: serializeTimestamp(doc.data().resolvedAt),
   }));
 
-  if (search && typeof search === "string" && search.trim()) {
+  if (isSearchActive) {
     const keyword = search.trim().toLowerCase();
     items = items.filter((item) => {
       const reason = (item.reason || "").toLowerCase();
@@ -367,12 +380,18 @@ export async function listReports({
         || reportedUserName.includes(keyword)
         || targetTitle.includes(keyword)
       );
-    });
+    }).slice(0, pageSize);
   }
 
   const total = countSnapshot.data().count;
 
-  return { items, total, page, limit: pageSize };
+  return {
+    items,
+    total,
+    page,
+    limit: pageSize,
+    isSearchActive,
+  };
 }
 
 /*

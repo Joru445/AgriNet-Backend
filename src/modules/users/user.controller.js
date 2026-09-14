@@ -59,11 +59,16 @@ export async function getUsersController(
   next,
 ) {
   try {
-    const users = await getUsers();
+    const cursor = req.query.cursor || null;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    const result = await getUsers({ cursor, limit });
 
     res.status(200).json({
       success: true,
-      users,
+      users: result.users,
+      cursor: result.cursor,
+      hasMore: result.hasMore,
     });
   } catch (error) {
     next(error);
@@ -239,8 +244,24 @@ export async function searchUsersController(
   next,
 ) {
   try {
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+
+    if (!q || q.length < 2) {
+      return res.status(400).json({
+        success: false,
+        message: "Query parameter 'q' must be at least 2 characters.",
+      });
+    }
+
+    if (q.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Query parameter 'q' must be at most 100 characters.",
+      });
+    }
+
     const users = await searchUsers(
-      req.query.q,
+      q,
       req.user.uid,
     );
 

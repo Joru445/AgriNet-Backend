@@ -8,10 +8,10 @@ import {
   getInquiryProductReview,
 } from "./review.service.js";
 
-function parsePagination(query) {
-  const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(query.limit) || 20));
-  return { page, limit };
+function parseLimit(query) {
+  const raw = Number(query.limit);
+  if (!Number.isFinite(raw) || raw < 1) return 20;
+  return Math.min(100, Math.floor(raw));
 }
 
 export async function submitTransactionReviewController(req, res, next) {
@@ -29,12 +29,18 @@ export async function submitTransactionReviewController(req, res, next) {
 
 export async function listFarmerReviewsController(req, res, next) {
   try {
-    const { page, limit } = parsePagination(req.query);
-    const reviews = await listFarmerReviews(req.params.farmerId, { page, limit });
+    const limit = parseLimit(req.query);
+    const cursor = req.query.cursor || null;
+    const result = await listFarmerReviews(req.params.farmerId, { limit, cursor });
 
     res.status(200).json({
       success: true,
-      data: reviews,
+      data: result.items,
+      pagination: {
+        limit: result.items.length,
+        cursor: result.cursor,
+        hasMore: result.hasMore,
+      },
     });
   } catch (error) {
     next(error);
@@ -76,12 +82,18 @@ export async function getInquiryFarmerReviewController(req, res, next) {
 
 export async function listProductReviewsController(req, res, next) {
   try {
-    const { page, limit } = parsePagination(req.query);
-    const reviews = await listProductReviews(req.params.productId, { page, limit });
+    const limit = parseLimit(req.query);
+    const cursor = req.query.cursor || null;
+    const result = await listProductReviews(req.params.productId, { limit, cursor });
 
     res.status(200).json({
       success: true,
-      data: reviews,
+      data: result.items,
+      pagination: {
+        limit: result.items.length,
+        cursor: result.cursor,
+        hasMore: result.hasMore,
+      },
     });
   } catch (error) {
     next(error);

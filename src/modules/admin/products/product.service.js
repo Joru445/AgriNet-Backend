@@ -183,6 +183,7 @@ export async function listAdminProducts({
 } = {}) {
   pageSize = Math.min(Math.max(Math.floor(pageSize), 1), MAX_PAGE_SIZE);
   const offset = (page - 1) * pageSize;
+  const hasClientFilter = !!(search?.trim() || reported);
 
   let query = db.collection("products");
   let countQuery = db.collection("products");
@@ -217,14 +218,18 @@ export async function listAdminProducts({
   query = query.orderBy(sortField, sortOrder === "asc" ? "asc" : "desc");
   query = query.orderBy("__name__", "asc");
 
+  // When search or reported filters are active, fetch extra documents
+  // so the page is still full after client-side filtering.
+  const fetchSize = hasClientFilter ? pageSize * 3 : pageSize;
+
   const [snapshot, countSnapshot] = await Promise.all([
-    query.offset(offset).limit(pageSize + 1).get(),
+    query.offset(offset).limit(fetchSize + 1).get(),
     countQuery.count().get(),
   ]);
 
   const total = countSnapshot.data().count;
-  const docs = snapshot.docs.slice(0, pageSize);
-  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, fetchSize);
+  const hasMore = snapshot.docs.length > fetchSize;
 
   const rawProducts = docs.map((doc) => ({
     id: doc.id,
@@ -270,6 +275,8 @@ export async function listAdminProducts({
     products = products.filter((p) => p.totalReports === 0);
   }
 
+  products = products.slice(0, pageSize);
+
   return {
     products,
     total,
@@ -277,6 +284,7 @@ export async function listAdminProducts({
     limit: pageSize,
     totalPages: Math.ceil(total / pageSize),
     hasMore,
+    isSearchActive: hasClientFilter,
   };
 }
 

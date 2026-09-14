@@ -127,17 +127,33 @@ export async function createUser(data) {
  * ============================================================
  */
 
-export async function getUsers() {
-  const snapshot = await db
+export async function getUsers({ cursor = null, limit: pageSize = USER_PAGE_SIZE } = {}) {
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), USER_PAGE_SIZE);
+
+  let query = db
     .collection("users")
     .orderBy("createdAt", "desc")
-    .limit(USER_PAGE_SIZE)
-    .get();
+    .limit(pageSize + 1);
 
-  return snapshot.docs.map((userDoc) => ({
+  if (cursor) {
+    const cursorDoc = await db.collection("users").doc(cursor).get();
+    if (cursorDoc.exists) {
+      query = query.startAfter(cursorDoc);
+    }
+  }
+
+  const snapshot = await query.get();
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  const users = docs.map((userDoc) => ({
     uid: userDoc.id,
     ...userDoc.data(),
   }));
+
+  return { users, cursor: nextCursor, hasMore };
 }
 
 /*

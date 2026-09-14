@@ -8,15 +8,44 @@ function favoriteId(type, targetId) {
   return `${type}_${targetId}`;
 }
 
-export async function listFavorites(uid, { page = 1, limit = 20 } = {}) {
-  const snap = await favoritesCol(uid).orderBy("createdAt", "desc").get();
-  const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+function decodeCursor(cursor) {
+  if (!cursor || typeof cursor !== "string") return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(cursor, "base64").toString("utf8"));
+    if (typeof decoded.ts !== "string" || typeof decoded.id !== "string") return null;
+    return { ts: new Date(decoded.ts), id: decoded.id };
+  } catch {
+    return null;
+  }
+}
 
-  const total = docs.length;
-  const start = (page - 1) * limit;
-  const items = docs.slice(start, start + limit);
+function encodeCursor(date, id) {
+  const ts = date instanceof Date ? date.toISOString() : String(date);
+  return Buffer.from(JSON.stringify({ ts, id })).toString("base64");
+}
 
-  return { items, total, page, limit };
+export async function listFavorites(uid, { limit: pageSize = 20, cursor } = {}) {
+  const col = favoritesCol(uid);
+  let query = col.orderBy("createdAt", "desc").limit(pageSize);
+
+  const decoded = decodeCursor(cursor);
+  if (decoded) {
+    query = query.startAfter(decoded.ts, decoded.id);
+  }
+
+  const snap = await query.get();
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+  const lastDoc = snap.docs[snap.docs.length - 1];
+  const nextCursor = items.length === pageSize && lastDoc
+    ? encodeCursor(lastDoc.data().createdAt, lastDoc.id)
+    : null;
+
+  // Total count uses a single aggregation read (not a full scan).
+  const countSnap = await col.count().get();
+  const total = countSnap.data().count;
+
+  return { items, total, cursor: nextCursor, hasMore: items.length === pageSize };
 }
 
 export async function addFavorite(uid, { type, targetId }) {

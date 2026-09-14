@@ -50,7 +50,13 @@ export async function createReportController(req, res, next) {
 export async function getUserReportsController(req, res, next) {
   try {
     const { page, limit } = parsePagination(req.query);
-    const result = await getUserReports(req.user.uid, { page, limit });
+    const { status, targetId } = req.query;
+    const result = await getUserReports(req.user.uid, {
+      page,
+      limit,
+      status: status || null,
+      targetId: targetId || null,
+    });
 
     res.status(200).json({
       success: true,
@@ -90,6 +96,7 @@ export async function listReportsController(req, res, next) {
         page: result.page,
         limit: result.limit,
         totalPages: Math.ceil(result.total / result.limit),
+        isSearchActive: result.isSearchActive || false,
       },
     });
   } catch (error) {

@@ -12,11 +12,19 @@ import {
 
 export async function getInquiriesController(req, res, next) {
   try {
-    const inquiries = await getInquiries(req.user.uid, req.user.role);
+    const cursor = req.query.cursor || null;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    const result = await getInquiries(req.user.uid, req.user.role, { cursor, limit });
 
     res.status(200).json({
       success: true,
-      data: inquiries,
+      data: result.items,
+      pagination: {
+        limit: result.items.length,
+        cursor: result.cursor,
+        hasMore: result.hasMore,
+      },
     });
   } catch (error) {
     next(error);

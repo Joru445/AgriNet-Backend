@@ -1,10 +1,7 @@
 import { db } from "../../../config/firebase.js";
 import { createNotificationFireAndForget } from "../../notifications/notification.service.js";
 import { createAuditLog } from "../audit/audit.service.js";
-
-function getVerificationNotificationId(farmerId, eventType) {
-  return `verification_${farmerId}_${eventType}`;
-}
+import { getVerificationNotificationId } from "../verifications/verification.service.js";
 
 /**
  * Set or revoke farmer verification status.

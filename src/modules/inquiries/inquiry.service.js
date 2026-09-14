@@ -71,21 +71,39 @@ function serializeInquiry(doc) {
  * ============================================================
  */
 
-export async function getInquiries(uid, role) {
+export async function getInquiries(uid, role, { cursor = null, limit: pageSize = INQUIRY_PAGE_SIZE } = {}) {
   if (!uid || !role) {
     throw createError("Missing user information.", 400);
   }
 
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), INQUIRY_PAGE_SIZE);
+
   const field = role === "farmer" ? "farmerId" : "consumerId";
 
-  const snapshot = await db
+  let query = db
     .collection("inquiries")
     .where(field, "==", uid)
     .orderBy("createdAt", "desc")
-    .limit(INQUIRY_PAGE_SIZE)
-    .get();
+    .orderBy("__name__", "asc")
+    .limit(pageSize + 1);
 
-  return snapshot.docs.map(serializeInquiry);
+  if (cursor) {
+    const cursorDoc = await db.collection("inquiries").doc(cursor).get();
+    if (cursorDoc.exists) {
+      const cursorData = cursorDoc.data();
+      query = query.startAfter(cursorData.createdAt, cursorDoc.id);
+    }
+  }
+
+  const snapshot = await query.get();
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  const items = docs.map(serializeInquiry);
+
+  return { items, cursor: nextCursor, hasMore };
 }
 
 /*

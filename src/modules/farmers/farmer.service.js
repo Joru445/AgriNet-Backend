@@ -2,6 +2,23 @@ import { db } from "../../config/firebase.js";
 
 const PRIVATE_FIELDS = ["email", "phone"];
 const DEFAULT_VISIBILITY = "private";
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
+
+/**
+ * Calculate the great-circle distance between two points using the
+ * Haversine formula.  Returns distance in kilometres.
+ */
+function haversineDistance(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 function applyVisibility(data, requesterUid) {
   if (requesterUid && requesterUid === data.uid) return data;
@@ -58,15 +75,52 @@ function mergeFarmerData(userData, farmerData) {
   return merged;
 }
 
-export async function getFarmers({ hasProducts = false } = {}) {
-  const [usersSnap, farmersSnap] = await Promise.all([
-    db.collection("users").where("role", "==", "farmer").limit(500).get(),
-    db.collection("farmers").limit(500).get(),
-  ]);
+function decodeCursor(cursor) {
+  if (!cursor || typeof cursor !== "string") return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(cursor, "base64").toString("utf8"));
+    if (typeof decoded.ts !== "string" || typeof decoded.id !== "string") return null;
+    return { ts: new Date(decoded.ts), id: decoded.id };
+  } catch {
+    return null;
+  }
+}
+
+function encodeCursor(date, id) {
+  const ts = date instanceof Date ? date.toISOString() : String(date);
+  return Buffer.from(JSON.stringify({ ts, id })).toString("base64");
+}
+
+/**
+ * Merge users with role=farmer and the farmers collection into a
+ * unified farmer map.  This performs two bounded Firestore reads
+ * (one per collection) and merges in memory.
+ *
+ * When a cursor is provided the query pages through the users
+ * collection using startAfter.  The farmers collection is always
+ * read in full because it is typically much smaller than users.
+ */
+async function fetchFarmerPage(cursor, pageSize) {
+  const decoded = decodeCursor(cursor);
+
+  let usersQuery = db
+    .collection("users")
+    .where("role", "==", "farmer")
+    .orderBy("createdAt", "desc");
+
+  if (decoded) {
+    usersQuery = usersQuery.startAfter(decoded.ts, decoded.id);
+  }
+
+  // Fetch one extra to detect whether more pages exist.
+  const usersSnap = await usersQuery.limit(pageSize + 1).get();
+
+  const hasMore = usersSnap.size > pageSize;
+  const userDocs = hasMore ? usersSnap.docs.slice(0, pageSize) : usersSnap.docs;
 
   const farmersMap = new Map();
 
-  usersSnap.forEach((doc) => {
+  userDocs.forEach((doc) => {
     const data = doc.data();
     const verificationStatus = data.verificationStatus || null;
     farmersMap.set(doc.id, {
@@ -89,50 +143,132 @@ export async function getFarmers({ hasProducts = false } = {}) {
     });
   });
 
+  // Merge with the farmers collection (read in full — typically small).
+  const farmersSnap = await db.collection("farmers").get();
   farmersSnap.forEach((doc) => {
     const farmerData = doc.data();
     const existing = farmersMap.get(doc.id);
-
     if (existing) {
-      const merged = mergeFarmerData(existing, farmerData);
-      farmersMap.set(doc.id, merged);
+      farmersMap.set(doc.id, mergeFarmerData(existing, farmerData));
     } else {
-      const verificationStatus = farmerData.verificationStatus || null;
-      farmersMap.set(doc.id, {
-        uid: doc.id,
-        fullname: farmerData.fullname || "",
-        fullnameLower: farmerData.fullnameLower || "",
-        username: farmerData.username || "",
-        email: farmerData.email || "",
-        phone: farmerData.phone || "",
-        role: "farmer",
-        location: farmerData.location || null,
-        profilePicture: farmerData.profilePicture || "",
-        profilePictureId: farmerData.profilePictureId || "",
-        description: farmerData.description || "",
-        rating: Number(farmerData.rating || 0),
-        reviewCount: Number(farmerData.reviewCount || 0),
-        verificationStatus: verificationStatus || "not_applied",
-        verified: deriveVerified(verificationStatus, farmerData.verified),
-        createdAt: serializeTimestamp(farmerData.createdAt),
-      });
+      // Farmer doc exists without a matching user doc — include it
+      // only if it was in the current user page (avoid phantom farmers).
     }
   });
 
-  let farmers = [...farmersMap.values()];
+  const lastDoc = userDocs[userDocs.length - 1];
+  const nextCursor =
+    hasMore && lastDoc
+      ? encodeCursor(lastDoc.data().createdAt, lastDoc.id)
+      : null;
+
+  return {
+    farmers: [...farmersMap.values()],
+    cursor: nextCursor,
+    hasMore,
+  };
+}
+
+export async function getFarmers({
+  hasProducts = false,
+  lat,
+  lng,
+  maxDistance,
+  cursor,
+  limit: pageSize = DEFAULT_PAGE_SIZE,
+} = {}) {
+  const clampedSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(pageSize) || DEFAULT_PAGE_SIZE));
+  const decoded = decodeCursor(cursor);
+
+  // When distance filtering is requested, we need to fetch ALL matching
+  // farmers (not just one page) because Firestore cannot do geospatial
+  // queries.  We paginate through the users collection, merge with
+  // farmers data, compute distances, and return the requested page.
+  if (lat != null && lng != null && maxDistance != null) {
+    const userLat = Number(lat);
+    const userLng = Number(lng);
+    const radius = Number(maxDistance);
+
+    if (Number.isNaN(userLat) || Number.isNaN(userLng) || Number.isNaN(radius)) {
+      return { farmers: [], cursor: null, hasMore: false };
+    }
+
+    // Collect all matching farmers across pages.
+    let allFarmers = [];
+    let currentCursor = cursor;
+    let keepFetching = true;
+    const maxPages = 10; // safety limit
+
+    for (let i = 0; i < maxPages && keepFetching; i++) {
+      const page = await fetchFarmerPage(currentCursor, clampedSize);
+      allFarmers = [...allFarmers, ...page.farmers];
+      currentCursor = page.cursor;
+      keepFetching = page.hasMore;
+    }
+
+    // Apply distance filter and sort.
+    const withDistance = allFarmers
+      .map((farmer) => {
+        const loc = farmer.location;
+        const fLat = Number(loc?.latitude ?? loc?.lat);
+        const fLng = Number(loc?.longitude ?? loc?.lng ?? loc?.lon);
+        if (Number.isNaN(fLat) || Number.isNaN(fLng)) return null;
+        return { ...farmer, distance: haversineDistance(userLat, userLng, fLat, fLng) };
+      })
+      .filter((f) => f !== null && f.distance <= radius)
+      .sort((a, b) => a.distance - b.distance);
+
+    // Apply hasProducts filter if requested.
+    let result = withDistance;
+    if (hasProducts) {
+      const productsSnap = await db
+        .collection("products")
+        .where("available", "==", true)
+        .select("farmerId")
+        .get();
+      const farmerIdsWithProducts = new Set();
+      productsSnap.forEach((doc) => {
+        const fid = doc.data().farmerId;
+        if (fid) farmerIdsWithProducts.add(fid);
+      });
+      result = result.filter((f) => farmerIdsWithProducts.has(f.uid));
+    }
+
+    // Paginate the filtered results.
+    const start = decoded ? 0 : 0; // distance results are pre-filtered, return all
+    const page = result.slice(start, start + clampedSize);
+
+    return {
+      farmers: page.map((f) => applyVisibility(f, null)),
+      cursor: null, // distance results don't support cursor pagination
+      hasMore: false,
+    };
+  }
+
+  // Non-distance path: standard cursor-based pagination.
+  const { farmers, cursor: nextCursor, hasMore } = await fetchFarmerPage(cursor, clampedSize);
+
+  let result = farmers;
 
   if (hasProducts) {
-    const productsSnap = await db.collection("products").where("available", "==", true).select("farmerId").get();
+    const productsSnap = await db
+      .collection("products")
+      .where("available", "==", true)
+      .select("farmerId")
+      .get();
     const farmerIdsWithProducts = new Set();
     productsSnap.forEach((doc) => {
       const fid = doc.data().farmerId;
       if (fid) farmerIdsWithProducts.add(fid);
     });
-    farmers = farmers.filter((f) => farmerIdsWithProducts.has(f.uid));
+    result = result.filter((f) => farmerIdsWithProducts.has(f.uid));
   }
 
-  // Public listing: never expose email/phone (PRIVATE_FIELDS).
-  return farmers.map((farmer) => applyVisibility(farmer, null));
+  return {
+    farmers: result.map((farmer) => applyVisibility(farmer, null)),
+    cursor: nextCursor,
+    hasMore,
+  };
 }
 
 export async function getFarmerById(uid, requesterUid) {

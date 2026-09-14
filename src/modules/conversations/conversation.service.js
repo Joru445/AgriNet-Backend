@@ -80,24 +80,36 @@ function buildParticipantInfo(userData) {
  * ============================================================
  */
 
-export async function getConversations(uid) {
+export async function getConversations(uid, { cursor = null, limit: pageSize = 50 } = {}) {
   if (!uid || typeof uid !== "string") {
     throw createError("Invalid user ID.", 400);
   }
 
-  const snapshot = await db
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), 200);
+
+  let query = db
     .collection("conversations")
     .where("participants", "array-contains", uid)
-    .limit(200)
-    .get();
+    .orderBy("lastMessageAt", "desc")
+    .limit(pageSize + 1);
 
-  const conversations = snapshot.docs.map(serializeConversation);
+  if (cursor) {
+    const cursorDoc = await db.collection("conversations").doc(cursor).get();
+    if (cursorDoc.exists) {
+      const cursorData = cursorDoc.data();
+      query = query.startAfter(cursorData.lastMessageAt ?? null, cursorDoc.id);
+    }
+  }
 
-  conversations.sort(
-    (a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0),
-  );
+  const snapshot = await query.get();
 
-  return conversations;
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  const conversations = docs.map(serializeConversation);
+
+  return { conversations, cursor: nextCursor, hasMore };
 }
 
 /*

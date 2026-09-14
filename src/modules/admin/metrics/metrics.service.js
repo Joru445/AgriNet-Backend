@@ -187,6 +187,9 @@ export async function adminCategoryDistribution() {
   // scans of the products collection on every dashboard load.
   const snapshot = await db.collection("products").limit(5000).get();
 
+  const truncated = snapshot.size >= 5000;
+  const docsFetched = snapshot.size;
+
   const counts = {};
   snapshot.forEach((doc) => {
     const raw = doc.get("category");
@@ -199,7 +202,7 @@ export async function adminCategoryDistribution() {
     .filter((item) => item.count > 0)
     .sort((a, b) => b.count - a.count);
 
-  return { categories };
+  return { categories, truncated, docsFetched };
 }
 
 export { normalizeCategory };

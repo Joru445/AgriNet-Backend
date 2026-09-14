@@ -7,11 +7,19 @@ import {
 
 export async function getConversationsController(req, res, next) {
   try {
-    const conversations = await getConversations(req.user.uid);
+    const cursor = req.query.cursor || null;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    const result = await getConversations(req.user.uid, { cursor, limit });
 
     res.status(200).json({
       success: true,
-      data: conversations,
+      data: result.conversations,
+      pagination: {
+        limit: result.conversations.length,
+        cursor: result.cursor,
+        hasMore: result.hasMore,
+      },
     });
   } catch (error) {
     next(error);

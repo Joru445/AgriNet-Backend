@@ -53,21 +53,27 @@ if (env.nodeEnv === "development") {
   app.use(morgan("dev"));
 }
 
+// ── Health / Auth / WebAuthn (kept at both /api and /api/v1 for
+// external tooling compatibility — monitoring, health checks, etc.)
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/webauthn", webauthnRoutes);
+app.use("/api/v1/health", healthRoutes);
+app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1/webauthn", webauthnRoutes);
 
-app.use("/api/admin", adminRoutes);
-app.use("/api/users", userRoutes);
-app.use("/api/products", productRoutes);
-app.use("/api/inquiries", inquiryRoutes);
-app.use("/api/conversations", conversationRoutes);
-app.use("/api/messages", messageRoutes);
-app.use("/api/notifications", notificationRoutes);
-app.use("/api/push", pushRoutes);
-app.use("/api/reviews", reviewRoutes);
-app.use("/api/farmers", farmerRoutes);
-app.use("/api/favorites", favoriteRoutes);
+// ── Application resources (v1 only) ─────────────────────────────
+app.use("/api/v1/admin", adminRoutes);
+app.use("/api/v1/users", userRoutes);
+app.use("/api/v1/products", productRoutes);
+app.use("/api/v1/inquiries", inquiryRoutes);
+app.use("/api/v1/conversations", conversationRoutes);
+app.use("/api/v1/messages", messageRoutes);
+app.use("/api/v1/notifications", notificationRoutes);
+app.use("/api/v1/push", pushRoutes);
+app.use("/api/v1/reviews", reviewRoutes);
+app.use("/api/v1/farmers", farmerRoutes);
+app.use("/api/v1/favorites", favoriteRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

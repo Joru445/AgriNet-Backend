@@ -19,9 +19,12 @@ export async function listProducts(req, res, next) {
       sortOrder,
     } = req.query;
 
+    const parsedPage = Math.max(1, Math.floor(Number(page) || 1));
+    const parsedLimit = Math.max(1, Math.min(50, Math.floor(Number(limit) || 24)));
+
     const result = await listAdminProducts({
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 24,
+      page: parsedPage,
+      limit: parsedLimit,
       search: search || "",
       category: category || "",
       sellingMode: sellingMode || "",
@@ -41,6 +44,7 @@ export async function listProducts(req, res, next) {
         limit: result.limit,
         totalPages: result.totalPages,
         hasMore: result.hasMore,
+        isSearchActive: result.isSearchActive || false,
       },
     });
   } catch (error) {

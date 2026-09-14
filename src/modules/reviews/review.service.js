@@ -177,21 +177,45 @@ function serializeReview(doc) {
   };
 }
 
-export async function listFarmerReviews(farmerId, { page = 1, limit: pageSize = 20 } = {}) {
-  const offset = (page - 1) * pageSize;
+export async function listFarmerReviews(farmerId, { limit: pageSize = 20, cursor = null } = {}) {
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), 100);
 
-  const snapshot = await db
+  let query = db
     .collection("reviews")
     .where("farmerId", "==", farmerId)
     .orderBy("createdAt", "desc")
-    .offset(offset)
-    .limit(pageSize)
-    .get();
+    .orderBy("__name__", "asc")
+    .limit(pageSize + 1);
 
-  return snapshot.docs.map(serializeReview);
+  if (cursor) {
+    const cursorDoc = await db.collection("reviews").doc(cursor).get();
+    if (cursorDoc.exists) {
+      const cursorData = cursorDoc.data();
+      query = query.startAfter(cursorData.createdAt, cursorDoc.id);
+    }
+  }
+
+  const snapshot = await query.get();
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  return { items: docs.map(serializeReview), cursor: nextCursor, hasMore };
 }
 
 export async function getFarmerReviewSummary(farmerId) {
+  // Prefer denormalized data on the farmer/user document (written by
+  // refreshFarmerRating) to avoid scanning up to 1 000 review docs.
+  const farmerDoc = await db.collection("farmers").doc(farmerId).get();
+  if (farmerDoc.exists) {
+    const d = farmerDoc.data();
+    if (d.reviewCount > 0) {
+      return { average: Number(d.rating || 0), count: Number(d.reviewCount || 0) };
+    }
+  }
+
+  // Fallback: legacy data not yet denormalized — aggregate from reviews.
   const snapshot = await db
     .collection("reviews")
     .where("farmerId", "==", farmerId)
@@ -226,18 +250,31 @@ export async function getInquiryFarmerReview(inquiryId) {
  * ============================================================
  */
 
-export async function listProductReviews(productId, { page = 1, limit: pageSize = 20 } = {}) {
-  const offset = (page - 1) * pageSize;
+export async function listProductReviews(productId, { limit: pageSize = 20, cursor = null } = {}) {
+  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), 100);
 
-  const snapshot = await db
+  let query = db
     .collection("product-reviews")
     .where("productId", "==", productId)
     .orderBy("createdAt", "desc")
-    .offset(offset)
-    .limit(pageSize)
-    .get();
+    .orderBy("__name__", "asc")
+    .limit(pageSize + 1);
 
-  return snapshot.docs.map(serializeReview);
+  if (cursor) {
+    const cursorDoc = await db.collection("product-reviews").doc(cursor).get();
+    if (cursorDoc.exists) {
+      const cursorData = cursorDoc.data();
+      query = query.startAfter(cursorData.createdAt, cursorDoc.id);
+    }
+  }
+
+  const snapshot = await query.get();
+
+  const hasMore = snapshot.docs.length > pageSize;
+  const docs = snapshot.docs.slice(0, pageSize);
+  const nextCursor = hasMore ? docs[docs.length - 1].id : null;
+
+  return { items: docs.map(serializeReview), cursor: nextCursor, hasMore };
 }
 
 export async function getProductReviewSummaries(productIds) {

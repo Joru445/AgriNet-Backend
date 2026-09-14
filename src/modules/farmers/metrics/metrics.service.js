@@ -98,6 +98,9 @@ export async function farmerProductAnalytics(farmerId) {
     .limit(2000)
     .get();
 
+  const truncated = snapshot.size >= 2000;
+  const docsFetched = snapshot.size;
+
   const counts = {};
   let available = 0;
   let preorder = 0;
@@ -120,5 +123,7 @@ export async function farmerProductAnalytics(farmerId) {
   return {
     categories,
     sellingMode: { available, preorder },
+    truncated,
+    docsFetched,
   };
 }

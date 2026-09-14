@@ -8,6 +8,7 @@ import {
   toggleProductAvailability,
   updateProductStock,
   markProductAsAvailable,
+  parseMarketplaceFilters,
 } from "./product.service.js";
 
 export async function getMarketplaceController(req, res, next) {
@@ -15,7 +16,12 @@ export async function getMarketplaceController(req, res, next) {
     const pageSize = req.query.limit ? Number(req.query.limit) : undefined;
     const cursor = req.query.cursor || null;
 
-    const result = await getMarketplaceProducts({ pageSize, cursor });
+    // parseMarketplaceFilters validates and whitelists each value so
+    // arbitrary Firestore fields cannot be queried. It also properly
+    // converts string "true"/"false" to booleans for Firestore comparison.
+    const filters = parseMarketplaceFilters(req.query);
+
+    const result = await getMarketplaceProducts({ pageSize, cursor, filters });
 
     res.status(200).json({
       success: true,
@@ -43,11 +49,16 @@ export async function getProductByIdController(req, res, next) {
 
 export async function getFarmerProductsController(req, res, next) {
   try {
-    const products = await getFarmerProducts(req.params.farmerId);
+    const cursor = req.query.cursor || null;
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+
+    const result = await getFarmerProducts(req.params.farmerId, { cursor, limit });
 
     res.status(200).json({
       success: true,
-      data: products,
+      data: result.products,
+      cursor: result.cursor,
+      hasMore: result.hasMore,
     });
   } catch (error) {
     next(error);

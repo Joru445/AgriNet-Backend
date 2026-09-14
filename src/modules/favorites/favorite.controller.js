@@ -8,13 +8,22 @@ import {
 
 export async function listFavoritesController(req, res, next) {
   try {
-    const { page = 1, limit = 20 } = req.query;
+    const { limit = 20, cursor } = req.query;
     const result = await listFavorites(req.user.uid, {
-      page: Math.max(1, Number(page)),
       limit: Math.min(100, Math.max(1, Number(limit))),
+      cursor: cursor || undefined,
     });
 
-    res.status(200).json({ success: true, data: result });
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      pagination: {
+        total: result.total,
+        limit: Number(limit) || 20,
+        cursor: result.cursor,
+        hasMore: result.hasMore,
+      },
+    });
   } catch (error) {
     next(error);
   }
