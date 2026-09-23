@@ -303,6 +303,7 @@ export async function getApprovedMembershipsForUser(userId) {
         groupId: data.groupId,
         groupName: group.name,
         groupImageUrl: group.imageUrl,
+        status: data.status,
         appliedAt: data.appliedAt,
       };
     })

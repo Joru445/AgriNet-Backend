@@ -41,6 +41,10 @@ import {
 
 const router = Router();
 
+// Public affiliation data deliberately exposes only approved memberships and
+// the associated public group metadata. It is used by public farmer profiles.
+router.get("/user/:userId/approved-groups", getUserApprovedGroupsController);
+
 router.use(authenticate, requireActiveAccount);
 
 // ── Authenticated user endpoints (/me) ────────────────────────
@@ -158,6 +162,5 @@ router.get(
 // ── User's own memberships ────────────────────────────────────
 router.get("/user/:userId/memberships", getUserMembershipsController);
 router.get("/user/:userId/managed-groups", getUserManagedGroupsController);
-router.get("/user/:userId/approved-groups", getUserApprovedGroupsController);
 
 export default router;
