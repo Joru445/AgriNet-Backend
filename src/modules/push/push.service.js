@@ -163,8 +163,11 @@ export async function sendPushNotification(recipientId, { title, data = {} }) {
       ? `message-${data.messageId}`
       : data.eventKey || "agrinet-notification";
 
+    // All values in `data` must be strings for FCM data-only payloads.
+    // Include `title` in data so the service worker can read it —
+    // payload.data.title is the primary source for notification title.
     const stringifiedData = Object.fromEntries(
-      Object.entries({ ...data, tag }).map(([k, v]) => [k, String(v)])
+      Object.entries({ ...data, title, tag }).map(([k, v]) => [k, String(v)])
     );
 
     const message = {
@@ -178,7 +181,7 @@ export async function sendPushNotification(recipientId, { title, data = {} }) {
     const response = await adminMessaging.sendEachForMulticast(message);
 
     console.log(
-      `[FCM] Response for ${recipientId}: ` +
+      `[FCM] Accepted for ${recipientId}: ` +
       `success=${response.successCount}, failure=${response.failureCount}`
     );
 
