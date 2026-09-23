@@ -20,6 +20,7 @@ import pushRoutes from "./modules/push/push.routes.js";
 import reviewRoutes from "./modules/reviews/review.routes.js";
 import farmerRoutes from "./modules/farmers/farmer.routes.js";
 import favoriteRoutes from "./modules/favorites/favorite.routes.js";
+import groupRoutes from "./modules/groups/group.routes.js";
 
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
@@ -74,6 +75,7 @@ app.use("/api/v1/push", pushRoutes);
 app.use("/api/v1/reviews", reviewRoutes);
 app.use("/api/v1/farmers", farmerRoutes);
 app.use("/api/v1/favorites", favoriteRoutes);
+app.use("/api/v1/groups", groupRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

@@ -188,6 +188,11 @@ export function parseMarketplaceFilters(query) {
     filters.farmerId = query.farmerId;
   }
 
+  // groupId — filter products by group membership (approved members only)
+  if (query.groupId && typeof query.groupId === "string") {
+    filters.groupId = query.groupId;
+  }
+
   return filters;
 }
 
@@ -199,6 +204,21 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   }
 
   const decoded = decodeCursor(cursor);
+
+  // Resolve group membership filter: get approved member farmerIds for the group
+  let groupFarmerIds = null;
+  if (filters.groupId) {
+    const membershipSnap = await db
+      .collection("group-memberships")
+      .where("groupId", "==", filters.groupId)
+      .where("status", "==", "approved")
+      .get();
+
+    groupFarmerIds = membershipSnap.docs.map((d) => d.data().userId);
+    if (groupFarmerIds.length === 0) {
+      return { products: [], cursor: null, hasMore: false };
+    }
+  }
 
   // Build the Firestore query with equality filters BEFORE ordering.
   // Firestore allows equality filters on any field alongside an orderBy
@@ -218,6 +238,11 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   if (filters.farmerId !== undefined) {
     ref = ref.where("farmerId", "==", filters.farmerId);
   }
+  // Group filter: Firestore IN queries are limited to 30 values.
+  // For larger groups, fall back to post-query filtering.
+  if (groupFarmerIds && groupFarmerIds.length <= 30) {
+    ref = ref.where("farmerId", "in", groupFarmerIds);
+  }
 
   // Ordering and cursor pagination
   ref = ref.orderBy("createdAt", "desc").orderBy("__name__");
@@ -231,10 +256,16 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
 
   const snapshot = await ref.get();
 
-  const products = snapshot.docs.map((d) => ({
+  let products = snapshot.docs.map((d) => ({
     id: d.id,
     ...d.data(),
   }));
+
+  // Post-query filter for groups with >30 members (Firestore IN limit)
+  if (groupFarmerIds && groupFarmerIds.length > 30) {
+    const allowedSet = new Set(groupFarmerIds);
+    products = products.filter((p) => allowedSet.has(p.farmerId));
+  }
 
   const farmerIds = [
     ...new Set(products.map((p) => p.farmerId).filter(Boolean)),

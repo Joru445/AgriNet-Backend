@@ -12,6 +12,16 @@ const VALID_AUDIT_ACTIONS = [
   "report_under_review",
   "report_resolved",
   "report_dismissed",
+  "group_created",
+  "group_updated",
+  "group_deleted",
+  "group_application_submitted",
+  "group_application_approved",
+  "group_application_rejected",
+  "group_member_removed",
+  "group_manager_assigned",
+  "group_manager_permissions_updated",
+  "group_manager_removed",
 ];
 
 function serializeTimestamp(ts) {
@@ -73,7 +83,7 @@ export async function listAuditLogs({
     countQuery = countQuery.where("action", "==", action);
   }
 
-  if (targetType && ["user", "product", "report", "farmer"].includes(targetType)) {
+  if (targetType && ["user", "product", "report", "farmer", "group"].includes(targetType)) {
     query = query.where("targetType", "==", targetType);
     countQuery = countQuery.where("targetType", "==", targetType);
   }

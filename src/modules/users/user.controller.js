@@ -260,10 +260,14 @@ export async function searchUsersController(
       });
     }
 
-    const users = await searchUsers(
-      q,
-      req.user.uid,
-    );
+    // Messaging keeps its existing self-exclusion. Admin-only manager assignment
+    // may include the acting admin as a candidate.
+    const includeSelf =
+      req.query.includeSelf === "true" && req.user.role === "admin";
+
+    const users = await searchUsers(q, req.user.uid, {
+      excludeCurrentUser: !includeSelf,
+    });
 
     res.status(200).json({
       success: true,

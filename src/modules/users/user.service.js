@@ -777,7 +777,11 @@ export async function deleteUserProfile(uid) {
  * ============================================================
  */
 
-export async function searchUsers(search, currentUserId) {
+export async function searchUsers(
+  search,
+  currentUserId,
+  { excludeCurrentUser = true } = {},
+) {
   const keyword = search?.trim().toLowerCase();
 
   if (!keyword) {
@@ -818,7 +822,7 @@ export async function searchUsers(search, currentUserId) {
     ...fullnameSnapshot.docs,
     ...usernameSnapshot.docs,
   ].forEach((userDoc) => {
-    if (userDoc.id === currentUserId) {
+    if (excludeCurrentUser && userDoc.id === currentUserId) {
       return;
     }
 

@@ -13,6 +13,7 @@ const NOTIFICATION_CATEGORY_MAP = {
   message: "messages",
   inquiry: "transactions",
   transaction: "transactions",
+  group: "groups",
 };
 
 export function getNotificationCategory(type) {
@@ -113,6 +114,11 @@ export function getSystemNotificationId(recipientId, eventType) {
   return `system_${recipientId}_${eventType}`;
 }
 
+export function getGroupNotificationId(groupId, eventType, recipientId) {
+  if (!groupId || !eventType || !recipientId) return null;
+  return `group_${groupId}_${eventType}_${recipientId}`;
+}
+
 // ============================================================
 // WHITELISTED NOTIFICATION FIELDS
 // ============================================================
@@ -125,6 +131,7 @@ const ALLOWED_TYPES = [
   "transaction",
   "verification",
   "product",
+  "group",
 ];
 
 function validateNotificationData(data) {
