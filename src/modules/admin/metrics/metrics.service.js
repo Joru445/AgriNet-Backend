@@ -12,12 +12,12 @@ const PRIORITY_CATEGORIES = [
   "vegetables",
   "fruits",
   "grains",
-  "root crops",
+  "root-crops",
   "herbs",
-  "livestock",
+  "livestocks",
   "poultry",
-  "meat",
-  "seafood",
+  "meats",
+  "seafoods",
   "other",
 ];
 
