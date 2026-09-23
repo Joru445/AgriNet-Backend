@@ -68,7 +68,7 @@ async function getReviewerProfiles(reviewerIds) {
 }
 
 async function getRecentReviews(farmerId) {
-  const reviews = await listFarmerReviews(farmerId, {
+  const { items: reviews } = await listFarmerReviews(farmerId, {
     page: 1,
     limit: RECENT_REVIEW_LIMIT,
   });
@@ -121,7 +121,7 @@ async function getFarmerRating(farmerId) {
 }
 
 async function getUnreadMessages(farmerId) {
-  const conversations = await getConversations(farmerId);
+  const { conversations } = await getConversations(farmerId);
 
   return conversations.reduce(
     (total, conversation) =>
