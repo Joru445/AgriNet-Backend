@@ -17,6 +17,7 @@ import {
   cancelInquiryController,
   acceptPreorderAgreementController,
   advancePreorderController,
+  streamInquiriesController,
 } from "./inquiry.controller.js";
 
 const router = Router();
@@ -31,6 +32,7 @@ const writeLimit = rateLimit({ max: env.rateLimit.writeMax });
  */
 
 router.get("/", ...auth, getInquiriesController);
+router.get("/stream", ...auth, streamInquiriesController);
 router.get("/:id", ...auth, getInquiryByIdController);
 
 /*

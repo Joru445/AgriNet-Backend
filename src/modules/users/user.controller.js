@@ -11,6 +11,7 @@ import {
   updateNotificationPreferences,
   deleteUserProfile,
   searchUsers,
+  getMyPrivateProfile,
 } from "./user.service.js";
 
 const CREATE_ALLOWED_FIELDS = [
@@ -73,6 +74,14 @@ export async function getUsersController(
   } catch (error) {
     next(error);
   }
+}
+
+export async function getMyPrivateProfileController(req, res, next) {
+  try {
+    const profile = await getMyPrivateProfile(req.user.uid);
+    if (!profile) return res.status(404).json({ success: false, message: "User profile not found." });
+    return res.status(200).json({ success: true, data: profile });
+  } catch (error) { return next(error); }
 }
 
 export async function getUserProfileController(

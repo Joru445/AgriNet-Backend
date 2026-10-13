@@ -403,3 +403,33 @@ export async function getMessages(conversationId, uid, { cursor = null, pageSize
     hasMore: snapshot.docs.length === effectiveLimit,
   };
 }
+
+export async function updateLiveLocation(messageId, uid, location) {
+  if (!messageId || !location || !Number.isFinite(location.lat) || !Number.isFinite(location.lng) ||
+    Math.abs(location.lat) > 90 || Math.abs(location.lng) > 180) {
+    throw createError("Valid live location is required.", 400);
+  }
+  const ref = db.collection("messages").doc(messageId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.data().senderId !== uid || !snapshot.data().isLive) {
+    throw createError("Live location not found.", 404);
+  }
+  await ref.update({
+    "location.lat": location.lat,
+    "location.lng": location.lng,
+    "location.accuracy": Number.isFinite(location.accuracy) ? location.accuracy : null,
+    "location.heading": Number.isFinite(location.heading) ? location.heading : null,
+    "location.updatedAt": Date.now(),
+  });
+}
+
+export async function endLiveLocation(messageId, uid) {
+  const ref = db.collection("messages").doc(messageId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.data().senderId !== uid) {
+    throw createError("Live location not found.", 404);
+  }
+  const message = snapshot.data();
+  await ref.update({ isLive: false, isEnded: true, endedAt: Date.now() });
+  return { conversationId: message.conversationId };
+}

@@ -7,6 +7,7 @@ import {
   getNotificationsController,
   markNotificationReadController,
   markAllNotificationsReadController,
+  streamNotificationsController,
 } from "./notification.controller.js";
 
 const router = Router();
@@ -20,6 +21,7 @@ const auth = [authenticate, requireActiveAccount];
  */
 
 router.get("/", ...auth, getNotificationsController);
+router.get("/stream", ...auth, streamNotificationsController);
 
 /*
  * ============================================================

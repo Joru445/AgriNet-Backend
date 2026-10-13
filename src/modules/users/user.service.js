@@ -122,6 +122,18 @@ export async function createUser(data) {
   };
 }
 
+export async function getMyPrivateProfile(uid) {
+  const userDoc = await db.collection("users").doc(uid).get();
+  if (!userDoc.exists) return null;
+  const user = { uid: userDoc.id, ...userDoc.data() };
+  let farmer = null;
+  if (user.role === "farmer") {
+    const farmerDoc = await db.collection("farmers").doc(uid).get();
+    farmer = farmerDoc.exists ? { uid: farmerDoc.id, ...farmerDoc.data() } : null;
+  }
+  return { user, farmer };
+}
+
 /*
  * ============================================================
  * GET USERS

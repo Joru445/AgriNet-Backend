@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { authenticate } from "../../middleware/auth.middleware.js";
+import { authenticate, optionalAuthenticate } from "../../middleware/auth.middleware.js";
 import {
   requireActiveAccount,
   requireRole,
@@ -22,6 +22,7 @@ import {
   updateNotificationPreferencesController,
   deleteUserProfileController,
   searchUsersController,
+  getMyPrivateProfileController,
 } from "./user.controller.js";
 
 const router = Router();
@@ -90,6 +91,13 @@ router.patch(
   updateNotificationPreferencesController,
 );
 
+router.get(
+  "/me/profile",
+  authenticate,
+  requireActiveAccount,
+  getMyPrivateProfileController,
+);
+
 router.patch(
   "/me/profile",
   authenticate,
@@ -120,6 +128,7 @@ router.post(
 
 router.get(
   "/:uid",
+  optionalAuthenticate,
   getUserProfileController,
 );
 

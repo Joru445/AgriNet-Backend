@@ -271,3 +271,14 @@ export async function markConversationAsRead(conversationId, uid) {
 
   return { id: conversationId, updated: true };
 }
+
+export async function markEndedLocations(conversationId, uid, messageIds) {
+  if (!Array.isArray(messageIds) || messageIds.length === 0 || messageIds.length > 100 ||
+    messageIds.some((id) => typeof id !== "string" || id.length > 128)) {
+    throw createError("Invalid live-location messages.", 400);
+  }
+  await getConversationById(conversationId, uid);
+  const endedLocations = Object.fromEntries(messageIds.map((id) => [id, true]));
+  await db.collection("conversations").doc(conversationId).update({ endedLocations, lastEndedLocationAt: new Date() });
+  return { id: conversationId, endedLocations };
+}

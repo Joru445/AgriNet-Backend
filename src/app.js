@@ -22,6 +22,7 @@ import reviewRoutes from "./modules/reviews/review.routes.js";
 import farmerRoutes from "./modules/farmers/farmer.routes.js";
 import favoriteRoutes from "./modules/favorites/favorite.routes.js";
 import groupRoutes from "./modules/groups/group.routes.js";
+import sessionRoutes from "./modules/sessions/session.routes.js";
 
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
@@ -49,7 +50,7 @@ app.use((req, res, next) => {
 const corsOptions = {
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-AgriNet-Session"],
 };
 
 if (env.cors.origins.length > 0) {
@@ -82,6 +83,7 @@ app.use("/api/v1/webauthn", webauthnRoutes);
 
 // ── Application resources (v1 only) ─────────────────────────────
 app.use("/api/v1/admin", adminRoutes);
+app.use("/api/v1/me/sessions", sessionRoutes);
 app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/products", productRoutes);
 app.use("/api/v1/inquiries", inquiryRoutes);

@@ -8,6 +8,9 @@ import { env } from "../../config/env.js";
 import {
   sendMessageController,
   getMessagesController,
+  streamMessagesController,
+  updateLiveLocationController,
+  endLiveLocationController,
 } from "./message.controller.js";
 
 const router = Router();
@@ -28,6 +31,9 @@ router.post("/", ...auth, rateLimit({ max: env.rateLimit.messageMax }), sendMess
  * ============================================================
  */
 
+router.get("/:conversationId/stream", ...auth, streamMessagesController);
 router.get("/:conversationId", ...auth, getMessagesController);
+router.patch("/:messageId/live-location", ...auth, rateLimit({ max: env.rateLimit.messageMax }), updateLiveLocationController);
+router.patch("/:messageId/end-live-location", ...auth, rateLimit({ max: env.rateLimit.messageMax }), endLiveLocationController);
 
 export default router;

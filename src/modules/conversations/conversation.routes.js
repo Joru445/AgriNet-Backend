@@ -10,6 +10,8 @@ import {
   getConversationByIdController,
   findOrCreateConversationController,
   markConversationAsReadController,
+  markEndedLocationsController,
+  streamConversationsController,
 } from "./conversation.controller.js";
 
 const router = Router();
@@ -23,6 +25,7 @@ const auth = [authenticate, requireActiveAccount];
  */
 
 router.get("/", ...auth, getConversationsController);
+router.get("/stream", ...auth, streamConversationsController);
 router.get("/:id", ...auth, getConversationByIdController);
 
 /*
@@ -33,5 +36,6 @@ router.get("/:id", ...auth, getConversationByIdController);
 
 router.post("/", ...auth, rateLimit({ max: env.rateLimit.writeMax }), findOrCreateConversationController);
 router.patch("/:id/read", ...auth, rateLimit({ max: env.rateLimit.messageMax }), markConversationAsReadController);
+router.patch("/:id/ended-locations", ...auth, rateLimit({ max: env.rateLimit.messageMax }), markEndedLocationsController);
 
 export default router;

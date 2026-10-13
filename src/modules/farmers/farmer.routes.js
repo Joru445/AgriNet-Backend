@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { optionalAuthenticate } from "../../middleware/auth.middleware.js";
 
 import {
   getFarmersController,
@@ -27,6 +28,6 @@ router.use("/verification", farmerVerificationRoutes);
 
 router.get("/", getFarmersController);
 
-router.get("/:uid", getFarmerByIdController);
+router.get("/:uid", optionalAuthenticate, getFarmerByIdController);
 
 export default router;

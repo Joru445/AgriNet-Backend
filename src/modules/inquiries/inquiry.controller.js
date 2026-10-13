@@ -11,6 +11,14 @@ import {
   acceptPreorderAgreement,
   advancePreorder,
 } from "./inquiry.service.js";
+import { db } from "../../config/firebase.js";
+import { openRealtimeStream } from "../realtime/realtime.service.js";
+
+function millis(value) { return value?.toMillis?.() ?? (value?.seconds != null ? value.seconds * 1000 : null); }
+function streamInquiry(doc) {
+  const data = doc.data();
+  return { id: doc.id, ...data, createdAt: millis(data.createdAt), statusUpdatedAt: millis(data.statusUpdatedAt) };
+}
 
 export async function getInquiriesController(req, res, next) {
   try {
@@ -147,5 +155,16 @@ export async function advancePreorderController(req, res, next) {
   try {
     await advancePreorder(req.params.id, req.user.uid, req.params.state);
     res.json({ success: true, data: { id: req.params.id, status: req.params.state } });
+  } catch (error) { next(error); }
+}
+
+export async function streamInquiriesController(req, res, next) {
+  try {
+    const field = req.user.role === "farmer" ? "farmerId" : "consumerId";
+    openRealtimeStream(req, res, (send, fail) => db.collection("inquiries")
+      .where(field, "==", req.user.uid)
+      .orderBy("createdAt", "desc")
+      .limit(50)
+      .onSnapshot((snapshot) => send(snapshot.docs.map(streamInquiry)), () => fail()));
   } catch (error) { next(error); }
 }

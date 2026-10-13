@@ -5,6 +5,7 @@ import {
   requireActiveAccount,
 } from "../../middleware/authorization.middleware.js";
 import { rateLimit } from "../../middleware/rate-limit.middleware.js";
+import { requireActiveDeviceSession } from "../../middleware/session.middleware.js";
 import {
   getRegistrationOptions,
   verifyRegistration,
@@ -43,6 +44,7 @@ const credentialDeleteRateLimit = rateLimit({
 router.post(
   "/register/options",
   authenticate,
+  requireActiveDeviceSession,
   requireActiveAccount,
   registrationRateLimit,
   getRegistrationOptions,
@@ -51,6 +53,7 @@ router.post(
 router.post(
   "/register/verify",
   authenticate,
+  requireActiveDeviceSession,
   requireActiveAccount,
   registrationRateLimit,
   verifyRegistration,
@@ -71,6 +74,7 @@ router.post(
 router.get(
   "/passkeys",
   authenticate,
+  requireActiveDeviceSession,
   requireActiveAccount,
   credentialReadRateLimit,
   listPasskeys,
@@ -79,6 +83,7 @@ router.get(
 router.delete(
   "/passkeys/:credentialId",
   authenticate,
+  requireActiveDeviceSession,
   requireActiveAccount,
   credentialDeleteRateLimit,
   removePasskey,

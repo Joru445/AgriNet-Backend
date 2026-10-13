@@ -85,7 +85,7 @@ test("new product editor uses shared inputs, description and three stages", () =
   assert.match(form, /<Textarea[^>]*label="Product description"/);
   assert.match(form, /<Select/);
   assert.match(form, /<Input/);
-  assert.match(wizard, /Step \{step\} of 3/);
+  assert.match(wizard, /Step \$\{step\} of 3/);
   assert.match(read("backend/src/modules/products/product.service.js"), /fields\.description =/);
 });
 test("unverified farmers continue to be allowed to upload", () => {
@@ -97,4 +97,26 @@ test("new transaction statuses use the shared accessible StatusBadge", () => {
   const badge = read("frontend/src/components/inquiries/InquiryStatusBadge.jsx");
   assert.match(badge, /import StatusBadge/);
   assert.match(badge, /<StatusBadge/);
+});
+test("device sessions are backend-owned, UID-scoped, and checked by protected API auth", () => {
+  const service = read("backend/src/modules/sessions/session.service.js");
+  const routes = read("backend/src/modules/sessions/session.routes.js");
+  const auth = read("backend/src/middleware/auth.middleware.js");
+  const rules = read("frontend/firestore.rules");
+  assert.match(service, /collection\("userSessions"\)/);
+  assert.match(service, /revokeRefreshTokens\(uid\)/);
+  assert.match(service, /ACTIVITY_INTERVAL_MS/);
+  assert.match(routes, /logout-others/);
+  assert.match(routes, /logout-all/);
+  assert.match(auth, /assertActiveSession/);
+  assert.match(rules, /match \/userSessions\/\{userId\}\/sessions\/\{sessionId\}/);
+  assert.match(rules, /allow read, write: if false/);
+});
+test("private realtime streams are session-revalidated without URL credentials", () => {
+  const stream = read("backend/src/modules/realtime/realtime.service.js");
+  const messages = read("backend/src/modules/messages/message.routes.js");
+  assert.match(stream, /assertActiveSession/);
+  assert.match(stream, /REVALIDATE_INTERVAL_MS = 30_000/);
+  assert.match(stream, /session-revoked/);
+  assert.match(messages, /:conversationId\/stream/);
 });
