@@ -1,11 +1,13 @@
 import { db } from "../../config/firebase.js";
 import { FieldValue } from "firebase-admin/firestore";
+import { membershipSlotRef } from "./groupMembershipService.js";
 import {
   DEFAULT_MANAGER_PERMISSIONS,
   validateGroupPermissions,
 } from "./groupPermissions.js";
 import {
   getGroupManagerId,
+  getGroupMembershipId,
   createGroupError,
 } from "./groupHelpers.js";
 
@@ -90,51 +92,42 @@ export async function assignGroupManager(groupId, userId, assignedBy, permission
     throw createGroupError("assignedBy is required", 400);
   }
 
-  const userSnapshot = await db.collection("users").doc(userId).get();
-
-  if (!userSnapshot.exists) {
-    throw createGroupError("User not found", 404);
+  // A group manager may have ANY platform role. Assigning a manager always
+  // creates or restores an approved membership in the SAME atomic transaction.
+  const legacy = await db.collection("group-memberships").where("userId", "==", userId).get();
+  if (legacy.docs.some((d) => d.data().groupId !== groupId && ["approved", "pending"].includes(d.data().status))) {
+    throw createGroupError("Existing group affiliation must be resolved before assigning manager", 409);
   }
-
-  if (userSnapshot.data().status === "suspended") {
-    throw createGroupError("Suspended users cannot be assigned as group managers", 400);
-  }
-
-  const perms = permissions
-    ? validateGroupPermissions(permissions)
-    : [...DEFAULT_MANAGER_PERMISSIONS];
-
-  const docId = getGroupManagerId(groupId, userId);
-  const ref = managersRef.doc(docId);
-  const existing = await ref.get();
-
-  if (existing.exists) {
-    const data = existing.data();
-    if (data.active) {
-      throw createGroupError("User is already a manager of this group", 409);
-    }
-    // Reactivate with new permissions
-    await ref.update({
-      active: true,
-      permissions: perms,
-      assignedBy,
+  const perms = permissions ? validateGroupPermissions(permissions) : [...DEFAULT_MANAGER_PERMISSIONS];
+  const ref = managersRef.doc(getGroupManagerId(groupId, userId));
+  const memberRef = db.collection("group-memberships").doc(getGroupMembershipId(groupId, userId));
+  const slotRef = membershipSlotRef(userId);
+  const result = await db.runTransaction(async (tx) => {
+    const [user, group, manager, member, slot] = await Promise.all([
+      tx.get(db.collection("users").doc(userId)),
+      tx.get(db.collection("groups").doc(groupId)),
+      tx.get(ref), tx.get(memberRef), tx.get(slotRef),
+    ]);
+    if (!user.exists) throw createGroupError("User not found", 404);
+    if (user.data().status === "suspended") throw createGroupError("Suspended accounts cannot manage groups", 403);
+    if (!group.exists || group.data().active === false) throw createGroupError("Group is inactive or missing", 409);
+    if (slot.exists && slot.data().groupId !== groupId) throw createGroupError("This account already belongs to another group", 409);
+    if (manager.exists && manager.data().active === true) throw createGroupError("User is already a manager of this group", 409);
+    const managerRecord = {
+      ...(manager.exists ? manager.data() : { createdAt: FieldValue.serverTimestamp() }),
+      groupId, userId, active: true, permissions: perms, assignedBy,
       updatedAt: FieldValue.serverTimestamp(),
+    };
+    tx.set(ref, managerRecord);
+    tx.set(memberRef, {
+      ...(member.exists ? member.data() : { appliedAt: FieldValue.serverTimestamp() }),
+      groupId, userId, status: "approved", source: "manager_assignment",
+      reviewedBy: assignedBy, reviewedAt: FieldValue.serverTimestamp(),
     });
-    return { id: docId, ...data, active: true, permissions: perms, assignedBy };
-  }
-
-  const manager = {
-    groupId,
-    userId,
-    permissions: perms,
-    active: true,
-    assignedBy,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-
-  await ref.set(manager);
-  return { id: docId, ...manager };
+    tx.set(slotRef, { groupId, userId, status: "approved", updatedAt: FieldValue.serverTimestamp() });
+    return { id: ref.id, ...managerRecord };
+  });
+  return result;
 }
 
 // ============================================================

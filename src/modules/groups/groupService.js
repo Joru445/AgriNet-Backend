@@ -118,10 +118,30 @@ export async function updateGroup(groupId, updates) {
 export async function deleteGroup(groupId) {
   if (!groupId) throw createGroupError("groupId is required", 400);
 
+  // Use an authoritative transaction so a concurrent application or manager
+  // assignment cannot race with group deletion. Retired records are then
+  // removed in batches; active group affiliations block deletion entirely.
   const ref = groupsRef.doc(groupId);
-  const snap = await ref.get();
-  if (!snap.exists) throw createGroupError("Group not found", 404);
-
-  await ref.delete();
+  const { members, managers } = await db.runTransaction(async (tx) => {
+    const [group, memberships, assignments] = await Promise.all([
+      tx.get(ref),
+      tx.get(db.collection("group-memberships").where("groupId", "==", groupId)),
+      tx.get(db.collection("group-managers").where("groupId", "==", groupId)),
+    ]);
+    if (!group.exists) throw createGroupError("Group not found", 404);
+    const stillAffiliated = memberships.docs.some((d) => ["approved", "pending"].includes(d.data().status));
+    const stillManaging = assignments.docs.some((d) => d.data().active === true);
+    if (stillAffiliated || stillManaging) {
+      throw createGroupError("Remove all active memberships, applications and managers before deleting the group.", 409);
+    }
+    tx.delete(ref);
+    return { members: memberships.docs.map((d) => d.ref), managers: assignments.docs.map((d) => d.ref) };
+  });
+  const stale = [...members, ...managers];
+  for (let i = 0; i < stale.length; i += 400) {
+    const batch = db.batch();
+    for (const record of stale.slice(i, i + 400)) batch.delete(record);
+    await batch.commit();
+  }
   return true;
 }

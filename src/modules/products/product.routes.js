@@ -4,7 +4,6 @@ import { authenticate } from "../../middleware/auth.middleware.js";
 import {
   requireActiveAccount,
   requireRole,
-  requireVerifiedFarmer,
 } from "../../middleware/authorization.middleware.js";
 import { rateLimit } from "../../middleware/rate-limit.middleware.js";
 import { env } from "../../config/env.js";
@@ -24,7 +23,6 @@ import {
 const router = Router();
 
 const farmerAuth = [authenticate, requireActiveAccount, requireRole("farmer")];
-const verifiedFarmerAuth = [...farmerAuth, requireVerifiedFarmer];
 const writeLimit = rateLimit({ max: env.rateLimit.writeMax });
 const deleteLimit = rateLimit({ max: env.rateLimit.destructiveMax });
 
@@ -44,7 +42,7 @@ router.get("/:id", getProductByIdController);
  * ============================================================
  */
 
-router.post("/", ...verifiedFarmerAuth, writeLimit, createProductController);
+router.post("/", ...farmerAuth, writeLimit, createProductController);
 router.patch("/:id", ...farmerAuth, writeLimit, updateProductController);
 router.delete("/:id", ...farmerAuth, deleteLimit, deleteProductController);
 router.patch("/:id/availability", ...farmerAuth, writeLimit, toggleProductAvailabilityController);

@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { resolve, dirname } from "node:path";
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const source = (file) => readFileSync(resolve(root, file), "utf8");
+test("unverified farmers may sell through the API", () => {
+  const routes = source("backend/src/modules/products/product.routes.js");
+  assert.match(routes, /router\.post\("\/", \.\.\.farmerAuth/);
+  assert.doesNotMatch(routes, /router\.post\([^\n]*requireVerifiedFarmer/);
+});
+test("sensitive product writes use backend only", () => {
+  const rules = source("frontend/firestore.rules");
+  assert.match(rules, /match \/products\/\{productId\}[\s\S]*?allow create, update, delete: if false;/);
+  const service = source("frontend/src/services/product.service.js");
+  assert.match(service, /JSON\.stringify\(productPayload\(productData\)\)/);
+});
+test("privacy and group membership restrictions are present", () => {
+  const rules = source("frontend/firestore.rules");
+  assert.match(rules, /match \/users\/\{userId\}[\s\S]*?allow read: if \(isSignedIn\(\)/);
+  assert.match(rules, /match \/group-memberships\/\{membershipId\}/);
+});
+test("messages and standard inquiries have atomic idempotence/reservations", () => {
+  assert.match(source("backend/src/modules/messages/message.service.js"), /clientMessageId[\s\S]*?runTransaction/);
+  assert.match(source("backend/src/modules/inquiries/inquiry.service.js"), /reservedStock: committed \+ quantity/);
+});

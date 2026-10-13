@@ -133,8 +133,20 @@ function formatFarmer(farmer) {
     username: farmer.username || "",
     storeName: farmer.storeName || "",
     profilePicture: farmer.profilePicture || "",
-    location: farmer.location || null,
-    verified: farmer.verified === true,
+    location: farmer.location && typeof farmer.location === "object" ? {
+      ...(() => {
+        const lat = Number(farmer.location.lat ?? farmer.location.latitude);
+        const lng = Number(farmer.location.lng ?? farmer.location.longitude);
+        return {
+          ...(Number.isFinite(lat) ? { lat: Math.round(lat * 100) / 100 } : {}),
+          ...(Number.isFinite(lng) ? { lng: Math.round(lng * 100) / 100 } : {}),
+          ...(farmer.location.city ? { city: farmer.location.city } : {}),
+          ...(farmer.location.province ? { province: farmer.location.province } : {}),
+        };
+      })(),
+    } : null,
+    verificationStatus: farmer.verificationStatus || (farmer.verified === true ? "approved" : "not_applied"),
+    verified: farmer.verificationStatus ? farmer.verificationStatus === "approved" : farmer.verified === true,
   };
 }
 
@@ -214,8 +226,13 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
       .where("status", "==", "approved")
       .get();
 
-    groupFarmerIds = membershipSnap.docs.map((d) => d.data().userId);
-    if (groupFarmerIds.length === 0) {
+    groupFarmerIds = [...new Set(membershipSnap.docs.map((d) => d.data().userId).filter(Boolean))];
+    if (filters.farmerId && groupFarmerIds.includes(filters.farmerId)) {
+      groupFarmerIds = null; // farmerId equality already restricts this group member
+    } else if (filters.farmerId) {
+      return { products: [], cursor: null, hasMore: false };
+    }
+    if (groupFarmerIds?.length === 0) {
       return { products: [], cursor: null, hasMore: false };
     }
   }
@@ -238,34 +255,30 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   if (filters.farmerId !== undefined) {
     ref = ref.where("farmerId", "==", filters.farmerId);
   }
-  // Group filter: Firestore IN queries are limited to 30 values.
-  // For larger groups, fall back to post-query filtering.
-  if (groupFarmerIds && groupFarmerIds.length <= 30) {
-    ref = ref.where("farmerId", "in", groupFarmerIds);
-  }
-
-  // Ordering and cursor pagination
-  ref = ref.orderBy("createdAt", "desc").orderBy("__name__");
-
-  if (decoded) {
-    const cursorDate = new Date(decoded.createdAtMs);
-    ref = ref.startAfter(cursorDate, decoded.docId);
-  }
-
-  ref = ref.limit(effectiveLimit);
-
-  const snapshot = await ref.get();
-
-  let products = snapshot.docs.map((d) => ({
-    id: d.id,
-    ...d.data(),
+  // For >30 approved members Firestore requires partitioned IN queries.
+  // Merge document snapshots BEFORE pagination; otherwise legitimate products
+  // disappear from pages and cursors no longer refer to the full result set.
+  const baseRef = ref;
+  const chunks = groupFarmerIds
+    ? Array.from({ length: Math.ceil(groupFarmerIds.length / 30) }, (_, i) =>
+        groupFarmerIds.slice(i * 30, (i + 1) * 30))
+    : [null];
+  const snapshots = await Promise.all(chunks.map(async (chunk) => {
+    let q = baseRef;
+    if (chunk) q = q.where("farmerId", "in", chunk);
+    q = q.orderBy("createdAt", "desc").orderBy("__name__");
+    if (decoded) q = q.startAfter(new Date(decoded.createdAtMs), decoded.docId);
+    return q.limit(effectiveLimit + 1).get();
   }));
-
-  // Post-query filter for groups with >30 members (Firestore IN limit)
-  if (groupFarmerIds && groupFarmerIds.length > 30) {
-    const allowedSet = new Set(groupFarmerIds);
-    products = products.filter((p) => allowedSet.has(p.farmerId));
-  }
+  const allDocs = snapshots.flatMap((s) => s.docs).sort((a, b) => {
+    const delta = (serializeTimestamp(b.data().createdAt) ?? 0) -
+      (serializeTimestamp(a.data().createdAt) ?? 0);
+    return delta || a.id.localeCompare(b.id);
+  });
+  const hasMore = allDocs.length > effectiveLimit;
+  const pageDocs = allDocs.slice(0, effectiveLimit);
+  let products = pageDocs.filter((d) => !d.data().archivedAt)
+    .map((d) => ({ id: d.id, ...d.data() }));
 
   const farmerIds = [
     ...new Set(products.map((p) => p.farmerId).filter(Boolean)),
@@ -299,9 +312,9 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
     };
   });
 
-  const lastDoc = snapshot.docs.at(-1);
+  const lastDoc = pageDocs.at(-1);
   let nextCursor = null;
-  if (lastDoc && snapshot.docs.length === effectiveLimit) {
+  if (lastDoc && hasMore) {
     const lastData = lastDoc.data();
     const lastCreatedAtMs = serializeTimestamp(lastData.createdAt);
     nextCursor = encodeCursor(lastCreatedAtMs, lastDoc.id);
@@ -310,7 +323,7 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   return {
     products: enriched,
     cursor: nextCursor,
-    hasMore: snapshot.docs.length === effectiveLimit,
+    hasMore,
   };
 }
 
@@ -375,7 +388,7 @@ export async function getFarmerProducts(farmerId, { cursor = null, limit: pageSi
   const docs = snapshot.docs.slice(0, pageSize);
   const nextCursor = hasMore ? docs[docs.length - 1].id : null;
 
-  const products = docs.map((doc) => ({
+  const products = docs.filter((doc) => !doc.data().archivedAt).map((doc) => ({
     id: doc.id,
     ...doc.data(),
     createdAt: serializeTimestamp(doc.data().createdAt),
@@ -401,6 +414,9 @@ export async function getFarmerProducts(farmerId, { cursor = null, limit: pageSi
 
 const PRODUCT_CREATE_FIELDS = [
   "name",
+  "description",
+  "preorderPolicy",
+  "preparationLeadHours",
   "category",
   "price",
   "originalPrice",
@@ -417,6 +433,9 @@ const PRODUCT_CREATE_FIELDS = [
 
 const PRODUCT_UPDATE_FIELDS = [
   "name",
+  "description",
+  "preorderPolicy",
+  "preparationLeadHours",
   "category",
   "price",
   "originalPrice",
@@ -439,6 +458,8 @@ const PROTECTED_PRODUCT_FIELDS = [
   "productRating",
   "reviewCount",
   "reservedQuantity",
+  "reservedStock",
+  "archivedAt",
 ];
 
 function sanitizeProductData(data, fields) {
@@ -471,6 +492,8 @@ async function verifyProductOwnership(productId, farmerId) {
   }
 
   const product = snapshot.data();
+
+  if (product.archivedAt) throw createError("This product is archived.", 409);
 
   if (product.farmerId !== farmerId) {
     throw createError("You do not own this product.", 403);
@@ -514,6 +537,10 @@ export async function createProduct(farmerId, data) {
     throw createError("A valid selling price is required.", 400);
   }
 
+  if (fields.description != null && typeof fields.description !== "string") throw createError("Description must be text", 400);
+  fields.description = (fields.description ?? "").trim();
+  if (fields.description.length > 2000) throw createError("Description is too long (max 2000 characters)", 400);
+
   const stock = Number(fields.stock);
   if (isNaN(stock) || stock < 0 || !Number.isInteger(stock)) {
     throw createError("Stock must be a non-negative integer.", 400);
@@ -544,34 +571,36 @@ export async function createProduct(farmerId, data) {
 
   let expectedAvailableDate = null;
   let preOrderDeadline = null;
+  let preorderPolicy = null;
+  let preparationLeadHours = null;
   let preOrderLimit = null;
 
   if (sellingMode === "preorder") {
-    if (!fields.expectedAvailableDate) {
-      throw createError("Expected availability date is required for pre-order products.", 400);
+    preorderPolicy = fields.preorderPolicy || "made_to_order";
+    if (!["made_to_order", "scheduled_batch", "harvest_estimate"].includes(preorderPolicy)) {
+      throw createError("Invalid pre-order scheduling policy", 400);
     }
-    const ead = new Date(fields.expectedAvailableDate);
-    if (isNaN(ead.getTime()) || ead <= new Date()) {
-      throw createError("Expected availability date must be in the future.", 400);
+    const lead = Number(fields.preparationLeadHours ?? 0);
+    if (!Number.isFinite(lead) || lead < 0 || lead > 24 * 90) throw createError("Lead time must be between 0 and 2160 hours", 400);
+    preparationLeadHours = lead;
+    if (preorderPolicy === "made_to_order" && preparationLeadHours <= 0) {
+      throw createError("Made-to-order products require preparation time in hours", 400);
     }
-    expectedAvailableDate = ead;
-
-    if (!fields.preOrderDeadline) {
-      throw createError("Pre-order deadline is required for pre-order products.", 400);
+    if (fields.expectedAvailableDate) {
+      const date = new Date(fields.expectedAvailableDate);
+      if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) throw createError("Expected date must be in the future", 400);
+      expectedAvailableDate = date;
     }
-    const deadline = new Date(fields.preOrderDeadline);
-    if (isNaN(deadline.getTime()) || deadline <= new Date()) {
-      throw createError("Pre-order deadline must be in the future.", 400);
+    if (preorderPolicy !== "made_to_order" && !expectedAvailableDate) throw createError("Scheduled and harvest pre-orders require an expected date", 400);
+    if (fields.preOrderDeadline) {
+      const date = new Date(fields.preOrderDeadline);
+      if (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now()) throw createError("Order cutoff must be in the future", 400);
+      if (expectedAvailableDate && date >= expectedAvailableDate) throw createError("Order cutoff must precede expected date", 400);
+      preOrderDeadline = date;
     }
-    if (deadline >= ead) {
-      throw createError("Pre-order deadline must be before the expected availability date.", 400);
-    }
-    preOrderDeadline = deadline;
-
+    if (preorderPolicy === "scheduled_batch" && !preOrderDeadline) throw createError("Scheduled batches require an order cutoff", 400);
     const limit = Number(fields.preOrderLimit);
-    if (isNaN(limit) || limit <= 0 || !Number.isInteger(limit)) {
-      throw createError("Pre-order limit must be a positive integer.", 400);
-    }
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 100000) throw createError("Pre-order limit must be a positive whole number", 400);
     preOrderLimit = limit;
   }
 
@@ -579,6 +608,9 @@ export async function createProduct(farmerId, data) {
 
   const productData = {
     name: fields.name.trim(),
+    description: fields.description,
+    preorderPolicy,
+    preparationLeadHours,
     category: fields.category,
     price,
     originalPrice: fields.originalPrice,
@@ -586,7 +618,7 @@ export async function createProduct(farmerId, data) {
     unit: fields.unit,
     farmerId,
     images: fields.images,
-    available: fields.available !== false,
+    available: fields.available !== false && (sellingMode === "preorder" || stock > 0),
     durationHours: duration.durationHours,
     expiresAt: duration.expiresAt,
     ratingSummary: { average: 0, count: 0 },
@@ -597,6 +629,7 @@ export async function createProduct(farmerId, data) {
     preOrderDeadline,
     preOrderLimit,
     reservedQuantity: sellingMode === "preorder" ? 0 : null,
+    reservedStock: 0,
   };
 
   await newRef.set(productData);
@@ -616,6 +649,11 @@ export async function updateProduct(productId, farmerId, data) {
 
   if (Object.keys(fields).length === 0) {
     throw createError("No valid fields to update.", 400);
+  }
+
+  if (fields.description !== undefined) {
+    if (typeof fields.description !== "string" || fields.description.length > 2000) throw createError("Description exceeds 2000 characters", 400);
+    fields.description = fields.description.trim();
   }
 
   if (fields.name !== undefined && (typeof fields.name !== "string" || !fields.name.trim())) {
@@ -656,65 +694,64 @@ export async function updateProduct(productId, farmerId, data) {
     fields.expiresAt = duration.expiresAt;
   }
 
-  // --- Pre-order field handling on update ---
-  if (fields.sellingMode !== undefined) {
-    const mode = fields.sellingMode === "preorder" ? "preorder" : "available";
-    fields.sellingMode = mode;
-
-    if (mode === "preorder") {
-      // Validate required pre-order fields
-      if (fields.expectedAvailableDate !== undefined) {
-        const ead = new Date(fields.expectedAvailableDate);
-        if (isNaN(ead.getTime()) || ead <= new Date()) {
-          throw createError("Expected availability date must be in the future.", 400);
-        }
-        fields.expectedAvailableDate = ead;
+  // Validate the effective pre-order configuration with the existing listing.
+  // Partial edits must not erase capacity or silently alter accepted orders.
+  const currentProduct = await verifyProductOwnership(productId, farmerId);
+  const finalMode = fields.sellingMode ?? currentProduct.sellingMode ?? "available";
+  if (finalMode === "preorder") {
+    const policy = fields.preorderPolicy ?? currentProduct.preorderPolicy ?? "scheduled_batch";
+    if (!["made_to_order", "scheduled_batch", "harvest_estimate"].includes(policy)) throw createError("Invalid pre-order policy", 400);
+    const lead = Number(fields.preparationLeadHours ?? currentProduct.preparationLeadHours ?? 0);
+    if (!Number.isFinite(lead) || lead < 0 || lead > 2160 || (policy === "made_to_order" && lead <= 0)) throw createError("Made-to-order products require a valid preparation time", 400);
+    const parseOptional = (value, changed) => {
+      if (!value) return null;
+      const date = value instanceof Date ? value : value.toDate?.() ?? new Date(value);
+      if (!Number.isFinite(date.getTime()) || (changed && date.getTime() <= Date.now())) {
+        throw createError("New pre-order dates must be in the future", 400);
       }
-
-      if (fields.preOrderDeadline !== undefined) {
-        const deadline = new Date(fields.preOrderDeadline);
-        if (isNaN(deadline.getTime()) || deadline <= new Date()) {
-          throw createError("Pre-order deadline must be in the future.", 400);
-        }
-        fields.preOrderDeadline = deadline;
-      }
-
-      if (fields.preOrderLimit !== undefined) {
-        const limit = Number(fields.preOrderLimit);
-        if (isNaN(limit) || limit <= 0 || !Number.isInteger(limit)) {
-          throw createError("Pre-order limit must be a positive integer.", 400);
-        }
-        fields.preOrderLimit = limit;
-
-        // Ensure reserved quantity does not exceed new limit
-        const product = await verifyProductOwnership(productId, farmerId);
-        const reserved = Number(product.reservedQuantity ?? 0);
-        if (reserved > limit) {
-          throw createError(
-            `Cannot set limit to ${limit}. ${reserved} units are already reserved.`,
-            400,
-          );
-        }
-      }
-
-      // Validate deadline < expectedAvailableDate if both are being changed
-      if (fields.preOrderDeadline && fields.expectedAvailableDate) {
-        if (fields.preOrderDeadline >= fields.expectedAvailableDate) {
-          throw createError("Pre-order deadline must be before the expected availability date.", 400);
-        }
-      }
-    } else {
-      // Switching away from preorder - clear pre-order fields
-      fields.expectedAvailableDate = null;
-      fields.preOrderDeadline = null;
-      fields.preOrderLimit = null;
-      fields.reservedQuantity = null;
-    }
+      return date;
+    };
+    const expected = parseOptional(fields.expectedAvailableDate !== undefined ? fields.expectedAvailableDate : currentProduct.expectedAvailableDate, fields.expectedAvailableDate !== undefined);
+    const deadline = parseOptional(fields.preOrderDeadline !== undefined ? fields.preOrderDeadline : currentProduct.preOrderDeadline, fields.preOrderDeadline !== undefined);
+    if (policy !== "made_to_order" && !expected) throw createError("An expected ready date is required", 400);
+    if (policy === "scheduled_batch" && !deadline) throw createError("A scheduled batch needs an order cutoff", 400);
+    if (deadline && expected && deadline >= expected) throw createError("Order cutoff must precede expected ready date", 400);
+    const limit = Number(fields.preOrderLimit ?? currentProduct.preOrderLimit);
+    if (!Number.isInteger(limit) || limit <= 0 || limit < Number(currentProduct.reservedQuantity ?? 0)) throw createError("Pre-order limit cannot be below committed capacity", 409);
+    fields.preorderPolicy = policy;
+    fields.preparationLeadHours = lead;
+    fields.expectedAvailableDate = policy === "made_to_order" ? null : expected;
+    fields.preOrderDeadline = policy === "made_to_order" ? null : deadline;
+    fields.preOrderLimit = limit;
+  } else if (fields.sellingMode === "available") {
+    fields.preorderPolicy = null;
+    fields.preparationLeadHours = null;
+    fields.expectedAvailableDate = null;
+    fields.preOrderDeadline = null;
+    fields.preOrderLimit = null;
+    fields.reservedQuantity = null;
   }
 
   fields.updatedAt = new Date();
 
-  await db.collection("products").doc(productId).update(fields);
+  const productRef = db.collection("products").doc(productId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(productRef);
+    if (!snap.exists) throw createError("Product not found.", 404);
+    const product = snap.data();
+    if (product.farmerId !== farmerId) throw createError("You do not own this product.", 403);
+    if (product.archivedAt) throw createError("Archived products cannot be edited.", 409);
+    if (fields.stock !== undefined && fields.stock < Number(product.reservedStock ?? 0)) {
+      throw createError("Stock cannot be lower than units reserved for accepted inquiries.", 409);
+    }
+    if (fields.sellingMode === "available" && product.sellingMode === "preorder" && Number(product.reservedQuantity ?? 0) > 0) {
+      throw createError("Pre-orders are still committed to this listing; archive it instead of switching its mode", 409);
+    }
+    if (fields.sellingMode === "preorder" && Number(product.reservedStock ?? 0) > 0) {
+      throw createError("Cannot change selling mode while accepted standard inquiries reserve stock.", 409);
+    }
+    tx.update(productRef, fields);
+  });
 
   return { id: productId, ...fields };
 }
@@ -722,9 +759,13 @@ export async function updateProduct(productId, farmerId, data) {
 export async function deleteProduct(productId, farmerId) {
   await verifyProductOwnership(productId, farmerId);
 
-  await db.collection("products").doc(productId).delete();
+  await db.collection("products").doc(productId).update({
+    archivedAt: new Date(),
+    available: false,
+    updatedAt: new Date(),
+  });
 
-  return { id: productId };
+  return { id: productId, archived: true };
 }
 
 export async function toggleProductAvailability(productId, farmerId) {
@@ -741,18 +782,22 @@ export async function toggleProductAvailability(productId, farmerId) {
 }
 
 export async function updateProductStock(productId, farmerId, stock) {
-  await verifyProductOwnership(productId, farmerId);
-
   const stockNum = Number(stock);
-  if (isNaN(stockNum) || stockNum < 0 || !Number.isInteger(stockNum)) {
+  if (!Number.isInteger(stockNum) || stockNum < 0) {
     throw createError("Stock must be a non-negative integer.", 400);
   }
-
-  await db.collection("products").doc(productId).update({
-    stock: stockNum,
-    updatedAt: new Date(),
+  const productRef = db.collection("products").doc(productId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(productRef);
+    if (!snap.exists) throw createError("Product not found.", 404);
+    const product = snap.data();
+    if (product.farmerId !== farmerId) throw createError("You do not own this product.", 403);
+    if (product.archivedAt) throw createError("Archived products cannot be edited.", 409);
+    if (stockNum < Number(product.reservedStock ?? 0)) {
+      throw createError("Stock cannot be lower than units already reserved for accepted inquiries.", 409);
+    }
+    tx.update(productRef, { stock: stockNum, updatedAt: new Date() });
   });
-
   return { id: productId, stock: stockNum };
 }
 
@@ -786,14 +831,19 @@ export async function markProductAsAvailable(productId, farmerId) {
      * confirmProof calls that decrement stock.
      */
     const reservedQuantity = Number(product.reservedQuantity ?? 0);
+    if (reservedQuantity > 0) {
+      throw createError("This listing has committed pre-orders. Mark each order Ready separately; do not convert the listing.", 409);
+    }
     const currentStock = Number(product.stock ?? 0);
-    const committedStock = Math.max(0, currentStock - reservedQuantity);
+    const committedStock = currentStock;
 
     const updateData = {
       sellingMode: "available",
       expectedAvailableDate: null,
       preOrderDeadline: null,
       preOrderLimit: null,
+      preorderPolicy: null,
+      preparationLeadHours: null,
       stock: committedStock,
       reservedQuantity: null,
       updatedAt: new Date(),

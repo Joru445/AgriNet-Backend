@@ -9,7 +9,6 @@ export function requireActiveAccount(req, res, next) {
       if (expiresAt instanceof Date && expiresAt.getTime() <= Date.now()) {
         // Suspension expired, treat as active
         req.user.status = "active";
-        return next();
       }
     }
   }
@@ -18,6 +17,15 @@ export function requireActiveAccount(req, res, next) {
     return res.status(403).json({
       success: false,
       message: "Your account is not active.",
+    });
+  }
+
+  // Admin recovery and initial registration routes are intentionally separate.
+  if (req.user.role !== "admin" && !req.user.phoneVerified) {
+    return res.status(403).json({
+      success: false,
+      message: "Verify and link your phone number before using protected features.",
+      code: "PHONE_VERIFICATION_REQUIRED",
     });
   }
 

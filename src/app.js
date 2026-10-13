@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
@@ -28,6 +29,22 @@ import { errorHandler } from "./middleware/error.middleware.js";
 const app = express();
 
 app.use(helmet());
+
+// Request tracing; exclude query strings, bodies, tokens, and private identifiers.
+app.use((req, res, next) => {
+  req.requestId = randomUUID();
+  res.setHeader("X-Request-ID", req.requestId);
+  const startedAt = Date.now();
+  res.on("finish", () => {
+    if (req.path.startsWith("/api/health") || req.path.startsWith("/api/v1/health")) return;
+    console.info(JSON.stringify({
+      event: "http_request", id: req.requestId,
+      method: req.method, path: req.path,
+      status: res.statusCode, durationMs: Date.now() - startedAt,
+    }));
+  });
+  next();
+});
 
 const corsOptions = {
   credentials: true,

@@ -1,5 +1,6 @@
 import { db } from "../../config/firebase.js";
 import { FieldValue } from "firebase-admin/firestore";
+import { createHash } from "node:crypto";
 import { sendNotificationPushOnly } from "../notifications/notification.service.js";
 
 const MAX_PAGE_SIZE = 50;
@@ -83,7 +84,17 @@ export async function sendMessage(uid, data) {
     quantity = null,
     inquiryStatus = null,
     replyTo = null,
+    clientMessageId = null,
+    location = null,
+    locationType = null,
+    isLive = null,
+    liveUntil = null,
   } = data;
+
+  if (clientMessageId != null &&
+    (typeof clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(clientMessageId))) {
+    throw createError("Invalid clientMessageId.", 400);
+  }
 
   if (!conversationId || typeof conversationId !== "string") {
     throw createError("Conversation ID is required.", 400);
@@ -91,7 +102,18 @@ export async function sendMessage(uid, data) {
 
   // --- Validate message type ---
   const allowedTypes = ["text", "image", "product_inquiry"];
-  const messageType = type || "text";
+  const isLocationMsg = Boolean(location) || ["location", "live_location"].includes(type) ||
+    ["location", "live_location"].includes(locationType);
+  const messageType = isLocationMsg ? "text" : (type || "text");
+  const normalizedText = isLocationMsg && !text
+    ? (locationType === "live_location" || type === "live_location" ? "📍 Live Location" : "📍 Shared Location")
+    : text;
+
+  if (isLocationMsg && (!location || typeof location.lat !== "number" ||
+    typeof location.lng !== "number" || !Number.isFinite(location.lat) ||
+    !Number.isFinite(location.lng) || Math.abs(location.lat) > 90 || Math.abs(location.lng) > 180)) {
+    throw createError("Valid location coordinates are required.", 400);
+  }
 
   if (!allowedTypes.includes(messageType)) {
     throw createError(`Invalid message type "${messageType}".`, 400);
@@ -102,7 +124,7 @@ export async function sendMessage(uid, data) {
       throw createError("Message text must be a string.", 400);
     }
 
-    if (text.trim().length === 0) {
+    if (normalizedText.trim().length === 0) {
       throw createError("Message text cannot be empty.", 400);
     }
 
@@ -180,7 +202,7 @@ export async function sendMessage(uid, data) {
     conversationId,
     senderId: uid,
     type: messageType,
-    text: text || "",
+    text: normalizedText || "",
     read: false,
     createdAt: FieldValue.serverTimestamp(),
   };
@@ -191,29 +213,62 @@ export async function sendMessage(uid, data) {
   if (quantity != null && quantity !== "") messageData.quantity = quantity;
   if (inquiryStatus) messageData.inquiryStatus = inquiryStatus;
   if (replyTo) messageData.replyTo = replyTo;
+  if (isLocationMsg) {
+    messageData.location = {
+      lat: location.lat, lng: location.lng,
+      ...(typeof location.accuracy === "number" ? { accuracy: location.accuracy } : {}),
+      ...(typeof location.address === "string" ? { address: location.address.slice(0, 300) } : {}),
+      updatedAt: Date.now(),
+    };
+    messageData.locationType = (type === "live_location" || locationType === "live_location")
+      ? "live_location" : "location";
+    if (isLive != null) messageData.isLive = Boolean(isLive);
+    if (liveUntil != null) messageData.liveUntil = Number(liveUntil);
+  }
 
   // --- Build conversation update ---
   let lastMessageText;
-  if (messageType === "image") {
+  if (isLocationMsg) {
+    lastMessageText = messageData.locationType === "live_location" ? "📍 Live Location" : "📍 Shared Location";
+  } else if (messageType === "image") {
     lastMessageText = text ? `\u{1F4F7} ${text}` : "\u{1F4F7} Sent a photo";
   } else {
     lastMessageText = text || "Sent a message";
   }
 
-  // --- Atomic write: message + conversation update ---
-  const batch = db.batch();
+  // --- Atomic, idempotent write: only one copy survives retries. ---
+  const messageRef = clientMessageId
+    ? db.collection("messages").doc("m_" + createHash("sha256")
+        .update(`${uid}:${clientMessageId}`).digest("hex"))
+    : db.collection("messages").doc();
 
-  const messageRef = db.collection("messages").doc();
-  batch.set(messageRef, messageData);
-
-  batch.update(conversationRef, {
-    lastMessage: lastMessageText,
-    lastMessageSender: uid,
-    lastMessageAt: FieldValue.serverTimestamp(),
-    [`unreadCount.${recipientId}`]: FieldValue.increment(1),
+  const wasCreated = await db.runTransaction(async (tx) => {
+    const [existing, latestConversation] = await Promise.all([
+      tx.get(messageRef),
+      tx.get(conversationRef),
+    ]);
+    if (!latestConversation.exists ||
+      !latestConversation.data().participants?.includes(uid) ||
+      !latestConversation.data().participants?.includes(recipientId)) {
+      throw createError("Conversation access was revoked.", 403);
+    }
+    if (existing.exists) {
+      const previous = existing.data();
+      if (previous.senderId !== uid || previous.conversationId !== conversationId ||
+          previous.type !== messageType || previous.text !== (normalizedText || "")) {
+        throw createError("Idempotency key was reused for different content.", 409);
+      }
+      return false;
+    }
+    tx.create(messageRef, { ...messageData, ...(clientMessageId ? { clientMessageId } : {}) });
+    tx.update(conversationRef, {
+      lastMessage: lastMessageText,
+      lastMessageSender: uid,
+      lastMessageAt: FieldValue.serverTimestamp(),
+      [`unreadCount.${recipientId}`]: FieldValue.increment(1),
+    });
+    return true;
   });
-
-  await batch.commit();
 
   // --- Send push notification (best-effort, no Firestore document) ---
   //
@@ -222,7 +277,7 @@ export async function sendMessage(uid, data) {
   // message notification would cause write amplification with no benefit —
   // the conversation list already shows unread counts and last message preview.
   // See sendNotificationPushOnly() in notification.service.js for details.
-  if (recipientId && recipientId !== uid) {
+  if (wasCreated && recipientId && recipientId !== uid) {
     // Look up sender identity for personalized notification
     let senderName = "Someone";
     let senderAvatar = null;
@@ -238,7 +293,9 @@ export async function sendMessage(uid, data) {
     }
 
     let notifBody;
-    if (messageType === "image") {
+    if (isLocationMsg) {
+      notifBody = "Shared a location";
+    } else if (messageType === "image") {
       notifBody = text ? `${text}` : "Sent a photo";
     } else if (messageType === "product_inquiry") {
       notifBody = text || "Sent a product inquiry";
@@ -269,6 +326,7 @@ export async function sendMessage(uid, data) {
     id: messageRef.id,
     ...messageData,
     createdAt: Date.now(),
+    duplicate: !wasCreated,
   };
 }
 

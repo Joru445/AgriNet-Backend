@@ -33,7 +33,7 @@ if (nodeEnv === "production" && corsOrigins.length === 0) {
 }
 
 const webauthnRpId = process.env.WEBAUTHN_RP_ID || "localhost";
-const webauthnOrigin = process.env.WEBAUTHN_ORIGIN || "http://localhost:5173";
+const webauthnOrigin = process.env.WEBAUTHN_ORIGIN || "http://localhost:3000";
 
 if (nodeEnv === "production") {
   if (webauthnRpId === "localhost") {

@@ -29,6 +29,19 @@ function applyVisibility(data, requesterUid) {
       delete result[field];
     }
   }
+  // Geolocation is useful for discovery, but exact pickup addresses should
+  // not be exposed through public profiles without explicit opt-in.
+  if (vis.location !== "public") {
+    const loc = result.location;
+    const lat = Number(loc?.lat ?? loc?.latitude);
+    const lng = Number(loc?.lng ?? loc?.longitude);
+    result.location = loc && typeof loc === "object" ? {
+      ...(Number.isFinite(lat) ? { lat: Math.round(lat * 100) / 100 } : {}),
+      ...(Number.isFinite(lng) ? { lng: Math.round(lng * 100) / 100 } : {}),
+      ...(typeof loc.city === "string" ? { city: loc.city } : {}),
+      ...(typeof loc.province === "string" ? { province: loc.province } : {}),
+    } : null;
+  }
   return result;
 }
 

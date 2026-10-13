@@ -15,6 +15,8 @@ import {
   confirmProofController,
   rejectProofController,
   cancelInquiryController,
+  acceptPreorderAgreementController,
+  advancePreorderController,
 } from "./inquiry.controller.js";
 
 const router = Router();
@@ -38,6 +40,8 @@ router.get("/:id", ...auth, getInquiryByIdController);
  */
 
 router.post("/accept", ...auth, writeLimit, acceptInquiryController);
+router.patch("/:id/accept-agreement", ...auth, writeLimit, acceptPreorderAgreementController);
+router.patch("/:id/preparation/:state", ...auth, writeLimit, advancePreorderController);
 router.patch("/:id/start", ...auth, writeLimit, startTransactionController);
 router.patch("/:id/request-completion", ...auth, writeLimit, requestCompletionController);
 router.post("/:id/proof", ...auth, writeLimit, submitProofController);

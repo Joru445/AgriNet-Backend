@@ -8,6 +8,8 @@ import {
   confirmProof,
   rejectProof,
   cancelInquiry,
+  acceptPreorderAgreement,
+  advancePreorder,
 } from "./inquiry.service.js";
 
 export async function getInquiriesController(req, res, next) {
@@ -133,4 +135,17 @@ export async function cancelInquiryController(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+export async function acceptPreorderAgreementController(req, res, next) {
+  try {
+    await acceptPreorderAgreement(req.params.id, req.user.uid);
+    res.json({ success: true, data: { id: req.params.id, status: "confirmed" } });
+  } catch (error) { next(error); }
+}
+export async function advancePreorderController(req, res, next) {
+  try {
+    await advancePreorder(req.params.id, req.user.uid, req.params.state);
+    res.json({ success: true, data: { id: req.params.id, status: req.params.state } });
+  } catch (error) { next(error); }
 }

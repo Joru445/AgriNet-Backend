@@ -1,4 +1,4 @@
-import { db } from "../../config/firebase.js";
+import { db, adminAuth } from "../../config/firebase.js";
 import { createNotificationFireAndForget, getSystemNotificationId } from "../notifications/notification.service.js";
 
 const USER_PAGE_SIZE = 100;
@@ -87,6 +87,7 @@ export async function createUser(data) {
     fullname: data.fullname || "",
     fullnameLower: data.fullnameLower || "",
     username: data.username || "",
+    usernameLower: String(data.username || "").trim().toLowerCase(),
     email: data.email || "",
     role: data.role,
 
@@ -267,6 +268,12 @@ export async function updateUser(uid, data) {
       updates[field] = data[field];
     }
   }
+  if (typeof updates.fullname === "string") {
+    updates.fullnameLower = updates.fullname.trim().toLowerCase();
+  }
+  if (typeof updates.username === "string") {
+    updates.usernameLower = updates.username.trim().toLowerCase();
+  }
 
   if (Object.keys(updates).length === 0) {
     throw createError("No valid user fields to update.", 400);
@@ -278,6 +285,9 @@ export async function updateUser(uid, data) {
 
   if (!snapshot.exists) {
     throw createError("User profile not found.", 404);
+  }
+  if (updates.phone !== undefined && updates.phone !== snapshot.data().phone) {
+    throw createError("Phone changes require a dedicated Firebase phone re-verification flow.", 403);
   }
 
   await userRef.update({
@@ -317,6 +327,9 @@ export async function updateMyProfile(uid, data = {}) {
   }
 
   const userData = snapshot.data();
+  if (data.phone !== undefined && data.phone !== userData.phone) {
+    throw createError("Phone changes require a dedicated Firebase phone re-verification flow.", 403);
+  }
   const isFarmer = userData.role === "farmer";
 
   const farmerUpdates = {};
@@ -744,31 +757,48 @@ export async function updateNotificationPreferences(uid, preferences) {
 
 /*
  * ============================================================
- * DELETE USER PROFILE
+ * DELETE ACCOUNT — privacy-safe soft deletion of transaction identities
  * ============================================================
- *
- * Deliberately only deletes users/{uid}.
- * Firebase Authentication is NOT deleted here.
  */
-
 export async function deleteUserProfile(uid) {
-  if (!uid) {
-    throw createError("User UID is required.", 400);
-  }
-
+  if (!uid) throw createError("User UID is required.", 400);
   const userRef = db.collection("users").doc(uid);
-
   const snapshot = await userRef.get();
+  if (!snapshot.exists) throw createError("User profile not found.", 404);
 
-  if (!snapshot.exists) {
-    throw createError("User profile not found.", 404);
+  // Preserve transaction history for dispute resolution. Do not remove a
+  // seller with active trades because counterparties need to finish them.
+  for (const field of ["farmerId", "consumerId"]) {
+    const open = await db.collection("inquiries").where(field, "==", uid)
+      .where("status", "in", ["accepted", "reserved", "ongoing", "awaiting_proof", "proof_submitted"])
+      .limit(1).get();
+    if (!open.empty) {
+      throw createError("Complete or cancel active transactions before deleting your account.", 409);
+    }
   }
 
-  await userRef.delete();
-
-  return {
-    uid,
+  const auditFields = {
+    status: "deleted",
+    fullname: "Deleted account",
+    fullnameLower: "deleted account",
+    username: `deleted_${uid.slice(0, 8)}`,
+    email: "", phone: "", location: null,
+    profilePicture: "", profilePictureId: "", bio: "",
+    updatedAt: new Date(), deletedAt: new Date(),
   };
+  // A retained tombstone prevents broken historical references.
+  await userRef.update(auditFields);
+  const farmerRef = db.collection("farmers").doc(uid);
+  if ((await farmerRef.get()).exists) {
+    await farmerRef.update({
+      fullname: "Deleted account", username: auditFields.username,
+      email: "", phone: "", location: null,
+      profilePicture: "", profilePictureId: "", description: "",
+      deletedAt: new Date(),
+    });
+  }
+  await adminAuth.deleteUser(uid);
+  return { uid, deleted: true };
 }
 
 /*
@@ -800,9 +830,9 @@ export async function searchUsers(
 
   const usernameQuery = db
     .collection("users")
-    .where("username", ">=", keyword)
+    .where("usernameLower", ">=", keyword)
     .where(
-      "username",
+      "usernameLower",
       "<=",
       `${keyword}\uf8ff`,
     )

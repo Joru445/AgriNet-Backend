@@ -23,6 +23,7 @@ import {
   approveApplicationController,
   rejectApplicationController,
   removeGroupMemberController,
+  addGroupMemberController,
   getMembershipController,
   getGroupMembersController,
   getGroupApplicationsController,
@@ -112,6 +113,7 @@ router.get(
 // ── Membership (farmer applies, manager/admin reviews) ────────
 router.post(
   "/:groupId/apply",
+  requireRole("farmer"),
   rateLimit({ max: env.rateLimit.writeMax }),
   applyToGroupController,
 );
@@ -128,6 +130,14 @@ router.post(
   requireGroupPermission(GROUP_PERMISSIONS.APPLICATIONS_REJECT),
   rateLimit({ max: env.rateLimit.writeMax }),
   rejectApplicationController,
+);
+
+// Direct-add: permitted manager can enroll an eligible farmer immediately.
+router.post(
+  "/:groupId/memberships",
+  requireGroupPermission(GROUP_PERMISSIONS.MEMBERS_ADD),
+  rateLimit({ max: env.rateLimit.writeMax }),
+  addGroupMemberController,
 );
 
 // Remove member — requires members.remove permission
@@ -160,7 +170,17 @@ router.get(
 );
 
 // ── User's own memberships ────────────────────────────────────
-router.get("/user/:userId/memberships", getUserMembershipsController);
-router.get("/user/:userId/managed-groups", getUserManagedGroupsController);
+router.get("/user/:userId/memberships", (req, res, next) => {
+  if (req.user.uid !== req.params.userId && req.user.role !== "admin") {
+    return res.status(403).json({ success: false, message: "Access to another user's applications is forbidden." });
+  }
+  next();
+}, getUserMembershipsController);
+router.get("/user/:userId/managed-groups", (req, res, next) => {
+  if (req.user.uid !== req.params.userId && req.user.role !== "admin") {
+    return res.status(403).json({ success: false, message: "Access to another user's manager profile is forbidden." });
+  }
+  next();
+}, getUserManagedGroupsController);
 
 export default router;

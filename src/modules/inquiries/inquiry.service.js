@@ -62,7 +62,45 @@ function serializeInquiry(doc) {
     cancelledAt: serializeTimestamp(data.cancelledAt),
     completedAt: serializeTimestamp(data.completedAt),
     statusUpdatedAt: serializeTimestamp(data.statusUpdatedAt),
+    confirmedAt: serializeTimestamp(data.confirmedAt),
+    preparingAt: serializeTimestamp(data.preparingAt),
+    readyAt: serializeTimestamp(data.readyAt),
   };
+}
+
+function dateMillis(value) {
+  if (!value) return 0;
+  if (typeof value.toMillis === "function") return value.toMillis();
+  if (typeof value.toDate === "function") return value.toDate().getTime();
+  const millis = new Date(value).getTime();
+  return Number.isFinite(millis) ? millis : 0;
+}
+
+function buildAgreement(product, quantity, proposal = {}, now = Date.now()) {
+  const price = Number(proposal.unitPrice ?? product.price);
+  if (!Number.isFinite(price) || price <= 0 || price > 10000000) throw createError("Invalid agreed unit price", 400);
+  const method = proposal.collectionMethod ?? "coordinate_in_chat";
+  if (!["pickup", "delivery", "coordinate_in_chat"].includes(method)) throw createError("Invalid collection method", 400);
+  const lead = Number(product.preparationLeadHours ?? 0);
+  // Relative lead times start only AFTER consumer confirmation; never start
+  // the kakanin production clock while a proposal awaits buyer approval.
+  const requested = proposal.readyAt || (product.preorderPolicy === "made_to_order" ? null :
+    (product.expectedAvailableDate?.toDate?.()?.toISOString?.() ?? product.expectedAvailableDate ?? null));
+  const readyAt = requested ? new Date(requested) : null;
+  if (readyAt && (!Number.isFinite(readyAt.getTime()) || readyAt.getTime() < now - 60000)) throw createError("The proposed ready date must not be in the past", 400);
+  const note = (value, limit = 500) => typeof value === "string" ? value.trim().slice(0, limit) : "";
+  return {
+    quantity, unitPrice: price, totalPrice: Number((price * quantity).toFixed(2)),
+    unit: String(product.unit ?? ""), collectionMethod: method,
+    preparationLeadHours: lead,
+    readyAt: readyAt ? readyAt.toISOString() : null,
+    consumerInstructions: note(proposal.consumerInstructions),
+    sellerNotes: note(proposal.sellerNotes),
+  };
+}
+
+function isListingExpired(product) {
+  return Boolean(product.archivedAt || (dateMillis(product.expiresAt) && dateMillis(product.expiresAt) <= Date.now()));
 }
 
 /*
@@ -159,6 +197,8 @@ export async function acceptInquiry(farmerId, data) {
     conversationId,
     productId,
     consumerId,
+    counterOffer = false,
+    proposal = {},
   } = data;
 
   if (!messageId || !conversationId || !productId || !consumerId) {
@@ -204,6 +244,9 @@ export async function acceptInquiry(farmerId, data) {
     if (productData.farmerId !== farmerId) {
       throw createError("Only this product's farmer can accept the inquiry.", 403);
     }
+    if (isListingExpired(productData) || productData.available === false) {
+      throw createError("This listing is expired, archived, or unavailable for new inquiries.", 409);
+    }
 
     if (
       !conversationSnap.exists ||
@@ -213,7 +256,9 @@ export async function acceptInquiry(farmerId, data) {
       throw createError("The inquiry conversation is invalid.", 400);
     }
 
-    const quantity = normalizeQuantity(messageData.quantity);
+    const requestedQuantity = normalizeQuantity(messageData.quantity);
+    const quantity = counterOffer ? normalizeQuantity(proposal.quantity ?? requestedQuantity) : requestedQuantity;
+    if (!Number.isInteger(quantity)) throw createError("Quantity must be a whole number", 400);
 
     if (quantity <= 0) {
       throw createError("The inquiry quantity must be greater than zero.", 400);
@@ -221,6 +266,10 @@ export async function acceptInquiry(farmerId, data) {
 
     // --- Determine selling mode (missing = "available") ---
     const sellingMode = productData.sellingMode === "preorder" ? "preorder" : "available";
+    if (counterOffer && sellingMode !== "preorder") throw createError("Counteroffers are supported for pre-orders", 400);
+    const agreement = buildAgreement(productData, quantity, counterOffer ? proposal : {}, Date.now());
+    // A counteroffer is not yet a commitment: no stock/capacity reservation
+    // occurs until the consumer explicitly accepts this agreement.
 
     if (sellingMode === "preorder") {
       // Pre-order validation: check deadline, limit, and reserve atomically
@@ -249,21 +298,22 @@ export async function acceptInquiry(farmerId, data) {
         );
       }
 
-      // Reserve quantity atomically
-      const productRef = db.collection("products").doc(productId);
-      transaction.update(productRef, {
-        reservedQuantity: reservedQuantity + quantity,
-        updatedAt: new Date(),
-      });
+      // Do NOT reserve capacity yet: the consumer must explicitly accept the
+      // seller's terms. acceptPreorderAgreement reserves inside a transaction.
+      // Checking current capacity here is advisory; it is checked again on
+      // acceptance so two concurrent confirmations cannot overbook.
     } else {
-      // Normal product: check stock
-      if (
-        productData.available !== true ||
-        !Number.isInteger(productData.stock) ||
-        quantity > productData.stock
-      ) {
+      // Reserve standard inventory atomically when accepting an inquiry.
+      const stock = Number(productData.stock);
+      const committed = Number(productData.reservedStock ?? 0);
+      if (productData.available !== true || !Number.isInteger(stock) ||
+          !Number.isInteger(committed) || quantity > stock - committed) {
         throw createError("The requested quantity is no longer available.", 400);
       }
+      transaction.update(productRef, {
+        reservedStock: committed + quantity,
+        updatedAt: new Date(),
+      });
     }
 
     const consumerData = consumerSnap.exists ? consumerSnap.data() : {};
@@ -276,9 +326,16 @@ export async function acceptInquiry(farmerId, data) {
       farmerId,
       productId,
       quantity,
-      status: sellingMode === "preorder" ? "reserved" : "accepted",
+      status: sellingMode === "preorder" ? "awaiting_agreement" : "accepted",
       type: sellingMode === "preorder" ? "preorder" : "standard",
+      agreement,
+      agreementVersion: 1,
+      agreementHistory: [{ version: 1, proposedBy: farmerId, acceptedBy: null, terms: agreement, recordedAt: new Date() }],
+      confirmedAt: null,
+      preparingAt: null,
+      readyAt: null,
       productSnapshot: {
+        sellingMode,
         name: productData.name ?? "Product",
         price: Number(productData.price ?? 0),
         unit: productData.unit ?? "",
@@ -288,7 +345,7 @@ export async function acceptInquiry(farmerId, data) {
       farmerSnapshot: getPersonSnapshot(farmerData, farmerId),
       createdAt: new Date(),
       acceptedAt: sellingMode === "preorder" ? null : new Date(),
-      reservedAt: sellingMode === "preorder" ? new Date() : null,
+      reservedAt: null,
       statusUpdatedAt: new Date(),
       proof: null,
       proofSubmittedAt: null,
@@ -298,7 +355,7 @@ export async function acceptInquiry(farmerId, data) {
     });
 
     transaction.update(messageRef, {
-      inquiryStatus: sellingMode === "preorder" ? "reserved" : "accepted",
+      inquiryStatus: sellingMode === "preorder" ? "awaiting_agreement" : "accepted",
       inquiryId: messageId,
       acceptedAt: new Date(),
     });
@@ -308,6 +365,7 @@ export async function acceptInquiry(farmerId, data) {
       productName: productData.name ?? "Product",
       farmerName: farmerData.fullname || "Farmer",
       type: sellingMode === "preorder" ? "preorder" : "standard",
+      isCounterOffer: counterOffer,
       productId,
     };
   }).catch((err) => {
@@ -322,9 +380,9 @@ export async function acceptInquiry(farmerId, data) {
     recipientId: consumerId,
     actorId: farmerId,
     type: "inquiry",
-    title: isPreOrder ? "Pre-order Reserved" : "Inquiry Accepted",
+    title: isPreOrder ? "Pre-order proposal awaiting confirmation" : "Inquiry Accepted",
     body: isPreOrder
-      ? `${result.farmerName} reserved your pre-order for "${result.productName}". You will be notified when the product becomes available.`
+      ? `${result.farmerName} proposed terms for "${result.productName}". Review and accept before production can start.`
       : `${result.farmerName} accepted your inquiry for "${result.productName}". You can now message them to proceed.`,
     entityType: "inquiry",
     entityId: result.inquiryId,
@@ -365,27 +423,92 @@ export async function acceptInquiry(farmerId, data) {
 function assertTransition({ inquiry, currentStatus, targetStatus, uid, role }) {
   const isFarmer = role === "farmer" && inquiry.farmerId === uid;
   const isConsumer = role === "consumer" && inquiry.consumerId === uid;
-
-  if (!isFarmer && !isConsumer) {
-    throw createError("You cannot update this inquiry.", 403);
-  }
-
-  const isPreorder = inquiry.type === "preorder";
-
-  const isAllowed =
-    // Standard: farmer starts transaction
-    (!isPreorder && isFarmer && currentStatus === "accepted" && targetStatus === "ongoing") ||
-    // Pre-order: consumer starts transaction when product is available
-    (isPreorder && isConsumer && currentStatus === "reserved" && targetStatus === "ongoing") ||
-    // Consumer requests completion
+  if (!isFarmer && !isConsumer) throw createError("You cannot update this inquiry", 403);
+  const preorder = inquiry.type === "preorder";
+  const allowed =
+    (!preorder && isFarmer && currentStatus === "accepted" && targetStatus === "ongoing") ||
+    (preorder && isConsumer && currentStatus === "ready" && targetStatus === "ongoing") ||
     (isConsumer && currentStatus === "ongoing" && targetStatus === "awaiting_proof") ||
-    // Cancellation from accepted (standard), reserved (preorder), or ongoing
-    (isFarmer && ["accepted", "reserved", "ongoing"].includes(currentStatus) && targetStatus === "cancelled") ||
-    (isConsumer && ["accepted", "reserved", "ongoing"].includes(currentStatus) && targetStatus === "cancelled");
+    (["accepted", "ongoing", "reserved", "confirmed", "awaiting_agreement"].includes(currentStatus) && targetStatus === "cancelled");
+  if (!allowed) throw createError("This inquiry cannot make that status change", 409);
+}
 
-  if (!isAllowed) {
-    throw createError("This inquiry cannot make that status change.", 400);
-  }
+/** Confirm the seller's counteroffer and atomically reserve order capacity. */
+export async function acceptPreorderAgreement(inquiryId, uid) {
+  const ref = db.collection("inquiries").doc(inquiryId);
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw createError("Inquiry not found", 404);
+    const order = snap.data();
+    if (order.consumerId !== uid) throw createError("Only the consumer can accept these terms", 403);
+    if (order.type !== "preorder" || order.status !== "awaiting_agreement") throw createError("No pending agreement", 409);
+    const productRef = db.collection("products").doc(order.productId);
+    const product = await tx.get(productRef);
+    if (!product.exists) throw createError("Product no longer exists", 404);
+    const data = product.data();
+    // Existing proposals cannot be accepted after a listing is withdrawn.
+    if (isListingExpired(data) || data.available === false || data.sellingMode !== "preorder") throw createError("This listing is no longer accepting pre-orders", 409);
+    const cutoff = dateMillis(data.preOrderDeadline);
+    if (cutoff && Date.now() > cutoff) throw createError("The pre-order deadline has passed", 409);
+    const quantity = normalizeQuantity(order.agreement?.quantity);
+    const reserved = Number(data.reservedQuantity ?? 0);
+    const limit = Number(data.preOrderLimit ?? 0);
+    if (!Number.isInteger(quantity) || quantity <= 0 || reserved + quantity > limit) throw createError("Pre-order capacity is no longer sufficient", 409);
+    const relativeLead = Number(order.agreement?.preparationLeadHours ?? data.preparationLeadHours ?? 0);
+    const estimatedReadyAt = order.agreement?.readyAt ||
+      (relativeLead > 0 ? new Date(Date.now() + relativeLead * 3600000).toISOString() : null);
+    const messageRef = db.collection("messages").doc(order.inquiryMessageId || inquiryId);
+    const messageSnap = await tx.get(messageRef);
+    // Firestore requires all reads to finish before the first write.
+    tx.update(productRef, { reservedQuantity: reserved + quantity, updatedAt: new Date() });
+    tx.update(ref, {
+      status: "confirmed", confirmedAt: new Date(), reservedAt: new Date(), estimatedReadyAt,
+      agreementHistory: [...(order.agreementHistory ?? []).slice(-19), {
+        version: order.agreementVersion ?? 1, acceptedBy: uid, terms: order.agreement, recordedAt: new Date(),
+      }], statusUpdatedAt: new Date(),
+    });
+    if (messageSnap.exists) tx.update(messageRef, { inquiryStatus: "confirmed" });
+    return order;
+  });
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, "agreement_confirmed", result.farmerId),
+    recipientId: result.farmerId, actorId: uid, type: "inquiry", title: "Pre-order confirmed",
+    body: `Your customer confirmed the agreed terms for "${result.productSnapshot?.name ?? "the order"}".`,
+    entityType: "inquiry", entityId: inquiryId,
+    data: { inquiryId, eventType: "agreement_confirmed", productId: result.productId },
+  });
+}
+
+/** Seller controls preparation/readiness of EACH order, never the listing. */
+export async function advancePreorder(inquiryId, uid, target) {
+  if (!["preparing", "ready"].includes(target)) throw createError("Invalid preparation status", 400);
+  const ref = db.collection("inquiries").doc(inquiryId);
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw createError("Inquiry not found", 404);
+    const order = snap.data();
+    if (order.farmerId !== uid) throw createError("Only this order's farmer can mark preparation status", 403);
+    const state = normalizeStatus(order.status);
+    // Allow old 'reserved' preorders to progress without changing the product.
+    const valid = order.type === "preorder" &&
+      ((target === "preparing" && ["confirmed", "reserved"].includes(state)) ||
+       (target === "ready" && ["preparing", "confirmed", "reserved"].includes(state)));
+    if (!valid) throw createError("Invalid pre-order preparation transition", 409);
+    tx.update(ref, {
+      status: target,
+      ...(target === "preparing" ? { preparingAt: new Date() } : { readyAt: new Date() }),
+      statusUpdatedAt: new Date(),
+    });
+    return order;
+  });
+  createNotificationFireAndForget({
+    notificationId: getInquiryNotificationId(inquiryId, target, result.consumerId),
+    recipientId: result.consumerId, actorId: uid, type: "inquiry",
+    title: target === "ready" ? "Your pre-order is ready" : "Your pre-order is being prepared",
+    body: `"${result.productSnapshot?.name ?? "Your order"}" is ${target === "ready" ? "ready for collection" : "being prepared"}.`,
+    entityType: "inquiry", entityId: inquiryId,
+    data: { inquiryId, eventType: target, productId: result.productId },
+  });
 }
 
 export async function startTransaction(inquiryId, uid, role) {
@@ -406,21 +529,6 @@ export async function startTransaction(inquiryId, uid, role) {
     const currentStatus = normalizeStatus(inquiry.status);
 
     assertTransition({ inquiry, currentStatus, targetStatus: "ongoing", uid, role });
-
-    // For pre-orders: verify the product is now available
-    if (inquiry.type === "preorder" && currentStatus === "reserved") {
-      const productRef = db.collection("products").doc(inquiry.productId);
-      const productSnap = await transaction.get(productRef);
-
-      if (!productSnap.exists) {
-        throw createError("The product no longer exists.", 404);
-      }
-
-      const productData = productSnap.data();
-      if (productData.sellingMode !== "available") {
-        throw createError("The product is not yet available for transaction.", 400);
-      }
-    }
 
     transaction.update(inquiryRef, {
       status: "ongoing",
@@ -629,12 +737,19 @@ export async function confirmProof(inquiryId, uid) {
     }
 
     /*
-     * Pre-order inventory was committed at reservation time (reservedQuantity)
-     * and folded into the sellable stock when the farmer marked the product
-     * available, so completing a pre-order must not deduct stock again.
-     * Standard products deduct stock at completion.
+     * Made-to-order preOrderLimit is simultaneous production capacity. Free a
+     * slot after each successfully completed order. Scheduled/harvest limits
+     * represent a single finite batch and remain consumed on completion.
+     * Older products with no policy retain their original committed count.
      */
-    if (inquiry.type !== "preorder") {
+    if (inquiry.type === "preorder") {
+      const productRef = db.collection("products").doc(productId);
+      const productSnap = await transaction.get(productRef);
+      if (productSnap.exists && productSnap.data().preorderPolicy === "made_to_order") {
+        const reserved = Math.max(0, Number(productSnap.data().reservedQuantity ?? 0) - quantity);
+        transaction.update(productRef, { reservedQuantity: reserved, updatedAt: new Date() });
+      }
+    } else {
       const productRef = db.collection("products").doc(productId);
       const productSnap = await transaction.get(productRef);
 
@@ -649,10 +764,12 @@ export async function confirmProof(inquiryId, uid) {
       }
 
       const newStock = productData.stock - quantity;
+      const reservedStock = Math.max(0, Number(productData.reservedStock ?? 0) - quantity);
 
       transaction.update(productRef, {
         stock: newStock,
-        available: newStock > 0,
+        reservedStock,
+        available: newStock - reservedStock > 0,
       });
     }
 
@@ -769,7 +886,7 @@ export async function cancelInquiry(inquiryId, uid, role) {
 
     // --- Release reserved quantity for pre-order inquiries ---
     const inquiryType = inquiry.type === "preorder" ? "preorder" : "standard";
-    if (inquiryType === "preorder" && inquiry.productId) {
+    if (inquiryType === "preorder" && inquiry.productId && currentStatus !== "awaiting_agreement") {
       const productRef = db.collection("products").doc(inquiry.productId);
       const productSnap = await transaction.get(productRef);
 
@@ -783,6 +900,16 @@ export async function cancelInquiry(inquiryId, uid, role) {
           reservedQuantity: newReserved,
           updatedAt: new Date(),
         });
+      }
+    }
+
+    if (inquiryType === "standard" && inquiry.productId) {
+      const productRef = db.collection("products").doc(inquiry.productId);
+      const productSnap = await transaction.get(productRef);
+      if (productSnap.exists) {
+        const productData = productSnap.data();
+        const reservedStock = Math.max(0, Number(productData.reservedStock ?? 0) - normalizeQuantity(inquiry.quantity));
+        transaction.update(productRef, { reservedStock, updatedAt: new Date() });
       }
     }
 
@@ -816,7 +943,7 @@ export async function cancelInquiry(inquiryId, uid, role) {
     type: "inquiry",
     title: isPreOrder ? "Pre-order Cancelled" : "Transaction Cancelled",
     body: isPreOrder
-      ? `${actorName} cancelled the pre-order for "${inquiryData.productName}". The reserved quantity has been released.`
+      ? `${actorName} cancelled the pre-order for "${inquiryData.productName}".`
       : `${actorName} cancelled the transaction for "${inquiryData.productName}".`,
     entityType: "inquiry",
     entityId: inquiryId,

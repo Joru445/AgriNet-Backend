@@ -42,6 +42,9 @@ export async function authenticate(req, res, next) {
       role: userData.role,
       status: userData.status,
       suspension: userData.suspension || null,
+      // The linked Firebase Auth phone number (not users.phone) is proof of OTP.
+      // Refreshing an ID token after account linking updates this claim.
+      phoneVerified: Boolean(decodedToken.phone_number),
     };
 
     next();

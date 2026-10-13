@@ -11,6 +11,7 @@ import {
   rejectApplication,
   removeGroupMember,
   getMembership,
+  addGroupMember,
   getGroupMembers,
   getGroupApplications,
   getUserMemberships,
@@ -187,6 +188,18 @@ export async function rejectApplicationController(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+export async function addGroupMemberController(req, res, next) {
+  try {
+    const { groupId } = req.params;
+    const userId = typeof req.body.userId === "string" ? req.body.userId.trim() : "";
+    if (!userId) return res.status(400).json({ success: false, message: "userId is required" });
+    const member = await addGroupMember(groupId, userId, req.user.uid);
+    auditApplicationApproved({ actorId: req.user.uid, groupId, applicantId: userId });
+    notifyApplicationApproved({ groupId, applicantId: userId });
+    return res.status(201).json({ success: true, data: member });
+  } catch (error) { next(error); }
 }
 
 export async function removeGroupMemberController(req, res, next) {

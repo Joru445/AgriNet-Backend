@@ -71,17 +71,20 @@ const defaultStore = new MapStore();
  * @param {object}  [opts.store]    Store instance (for testing / Redis swap)
  * @returns {import("express").RequestHandler}
  */
+let nextPolicyId = 0;
+
 export function rateLimit({
   max = 60,
   windowMs = 60_000,
   message = "Too many requests. Please try again later.",
   store = defaultStore,
 } = {}) {
+  const policyId = ++nextPolicyId;
   return (req, res, next) => {
     // Build identity key: uid + IP for authenticated, IP only for anonymous.
     const uid = req.user?.uid || "";
     const ip = req.ip || req.socket?.remoteAddress || "unknown";
-    const key = uid ? `${uid}:${ip}` : ip;
+    const key = uid ? `${policyId}:${uid}:${ip}` : `${policyId}:${ip}`;
 
     const { ok, remaining, resetAt } = store.increment(key, windowMs, max);
 
