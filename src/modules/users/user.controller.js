@@ -13,6 +13,8 @@ import {
   deleteUserProfile,
   searchUsers,
   getMyPrivateProfile,
+  getPublicProfile,
+  getPublicProfileByUsername,
 } from "./user.service.js";
 
 const CREATE_ALLOWED_FIELDS = [
@@ -117,6 +119,22 @@ export async function getUserProfileController(
   } catch (error) {
     next(error);
   }
+}
+
+export async function getPublicProfileController(req, res, next) {
+  try {
+    const data = await getPublicProfile(req.params.uid);
+    if (!data) return res.status(404).json({ success: false, message: "User profile not found." });
+    return res.status(200).json({ success: true, data });
+  } catch (error) { return next(error); }
+}
+
+export async function getPublicProfileByUsernameController(req, res, next) {
+  try {
+    const data = await getPublicProfileByUsername(req.params.username);
+    if (!data) return res.status(404).json({ success: false, message: "User profile not found." });
+    return res.status(200).json({ success: true, data });
+  } catch (error) { return next(error); }
 }
 
 export async function updateUserController(

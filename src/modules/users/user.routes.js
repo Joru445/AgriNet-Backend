@@ -24,6 +24,8 @@ import {
   deleteUserProfileController,
   searchUsersController,
   getMyPrivateProfileController,
+  getPublicProfileController,
+  getPublicProfileByUsernameController,
 } from "./user.controller.js";
 
 const router = Router();
@@ -98,6 +100,10 @@ router.patch(
   requireActiveAccount,
   updateVerifiedPhoneController,
 );
+
+// Public profile resolution must precede the generic /:uid route.
+router.get("/by-username/:username", optionalAuthenticate, getPublicProfileByUsernameController);
+router.get("/public/:uid", optionalAuthenticate, getPublicProfileController);
 
 router.get(
   "/me/profile",

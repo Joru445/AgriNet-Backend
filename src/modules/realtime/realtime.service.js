@@ -1,4 +1,4 @@
-import { assertActiveSession } from "../sessions/session.service.js";
+import { assertActiveSession, subscribeToSessionRevocation } from "../sessions/session.service.js";
 
 const REVALIDATE_INTERVAL_MS = 30_000;
 
@@ -34,10 +34,19 @@ export function openRealtimeStream(req, res, attachSnapshotListener) {
       close();
     }
   }, REVALIDATE_INTERVAL_MS);
+  const unsubscribeRevocation = subscribeToSessionRevocation(
+    req.user.uid,
+    req.deviceSession.id,
+    (code) => {
+      writeEvent(res, "session-revoked", { code });
+      close();
+    },
+  );
 
   function close() {
     clearInterval(heartbeat);
     clearInterval(revalidate);
+    unsubscribeRevocation();
     unsubscribe?.();
     if (!res.writableEnded) res.end();
   }

@@ -31,6 +31,15 @@ const FARMER_PROFILE_FIELDS = [
 ];
 
 const ALLOWED_PREFERENCE_FIELDS = ["messages", "transactions"];
+const USERNAME_INDEX = "usernames";
+const USERNAME_PATTERN = /^[a-z0-9][a-z0-9._]{2,29}$/;
+const RESERVED_USERNAMES = new Set([
+  "admin", "farmer", "manage", "marketplace", "nearby", "messages",
+  "transactions", "settings", "notifications", "favorites", "groups",
+  "product", "profile", "me", "login", "register", "landing", "suspended",
+  "verify-account", "forgot-password", "passkey-test", "users", "api",
+  "assets", "index", "privacy", "terms",
+]);
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -47,6 +56,74 @@ function removeUndefined(data) {
   );
 }
 
+function normalizeUsername(value) {
+  return String(value || "").trim().toLowerCase();
+}
+
+function assertValidUsername(value) {
+  const username = normalizeUsername(value);
+  if (!USERNAME_PATTERN.test(username)) {
+    throw createError("Username must be 3-30 characters and use lowercase letters, numbers, dots, or underscores.", 400);
+  }
+  if (RESERVED_USERNAMES.has(username)) {
+    throw createError("This username is reserved.", 400);
+  }
+  return username;
+}
+
+function usernameRef(username) {
+  return db.collection(USERNAME_INDEX).doc(username);
+}
+
+async function commitProfileUpdates(uid, userUpdates, farmerUpdates = null) {
+  const userRef = db.collection("users").doc(uid);
+  const username = userUpdates.username !== undefined
+    ? assertValidUsername(userUpdates.username)
+    : null;
+  if (!username) {
+    await userRef.update({ ...removeUndefined(userUpdates), updatedAt: new Date() });
+    if (farmerUpdates) {
+      const farmerRef = db.collection("farmers").doc(uid);
+      if ((await farmerRef.get()).exists) {
+        await farmerRef.update({ ...removeUndefined(farmerUpdates), updatedAt: new Date() });
+      }
+    }
+    return;
+  }
+
+  userUpdates.username = username;
+  userUpdates.usernameLower = username;
+  if (farmerUpdates) {
+    farmerUpdates.username = username;
+    farmerUpdates.usernameLower = username;
+  }
+
+  await db.runTransaction(async (transaction) => {
+    const currentSnapshot = await transaction.get(userRef);
+    if (!currentSnapshot.exists) throw createError("User profile not found.", 404);
+    const current = currentSnapshot.data();
+    const previousUsername = normalizeUsername(current.username);
+    const farmerRef = farmerUpdates ? db.collection("farmers").doc(uid) : null;
+    const [claimed, previousClaim, farmerSnapshot] = await Promise.all([
+      transaction.get(usernameRef(username)),
+      previousUsername && previousUsername !== username
+        ? transaction.get(usernameRef(previousUsername))
+        : Promise.resolve(null),
+      farmerRef ? transaction.get(farmerRef) : Promise.resolve(null),
+    ]);
+    if (claimed.exists && claimed.data().uid !== uid) throw createError("Username is already in use.", 409);
+
+    transaction.update(userRef, { ...removeUndefined(userUpdates), updatedAt: new Date() });
+    transaction.set(usernameRef(username), { uid, username, createdAt: claimed.data()?.createdAt || new Date(), updatedAt: new Date() });
+    if (previousUsername && previousUsername !== username && previousClaim?.exists && previousClaim.data().uid === uid) {
+      transaction.delete(usernameRef(previousUsername));
+    }
+    if (farmerRef && farmerSnapshot?.exists) {
+      transaction.update(farmerRef, { ...removeUndefined(farmerUpdates), updatedAt: new Date() });
+    }
+  });
+}
+
 const PRIVATE_FIELDS = ["email", "phone", "location"];
 const DEFAULT_VISIBILITY = "private";
 
@@ -55,7 +132,10 @@ function applyVisibility(data, requesterUid) {
   const vis = data.profileVisibility || {};
   const result = { ...data };
   for (const field of PRIVATE_FIELDS) {
-    if ((vis[field] || DEFAULT_VISIBILITY) === "private") {
+    const visibility = field === "location"
+      ? (vis.location || vis.address || DEFAULT_VISIBILITY)
+      : (vis[field] || DEFAULT_VISIBILITY);
+    if (visibility === "private") {
       delete result[field];
     }
   }
@@ -74,18 +154,15 @@ export async function createUser(data) {
   }
 
   const userRef = db.collection("users").doc(data.uid);
-
-  const existingUser = await userRef.get();
-
-  if (existingUser.exists) return { uid: data.uid, ...existingUser.data() };
+  const username = assertValidUsername(data.username);
 
   const userData = {
     uid: data.uid,
 
     fullname: data.fullname || "",
     fullnameLower: data.fullnameLower || "",
-    username: data.username || "",
-    usernameLower: String(data.username || "").trim().toLowerCase(),
+    username,
+    usernameLower: username,
     email: data.email || "",
     role: data.role,
 
@@ -112,18 +189,30 @@ export async function createUser(data) {
     throw createError("Invalid user role.", 400);
   }
 
-  const batch = db.batch();
-  batch.set(userRef, userData);
-  if (userData.role === "farmer") {
-    batch.set(db.collection("farmers").doc(data.uid), {
+  await db.runTransaction(async (transaction) => {
+    const [existingUser, existingUsername] = await Promise.all([
+      transaction.get(userRef),
+      transaction.get(usernameRef(username)),
+    ]);
+    if (existingUser.exists) return;
+    if (existingUsername.exists && existingUsername.data().uid !== data.uid) {
+      throw createError("Username is already in use.", 409);
+    }
+    transaction.set(userRef, userData);
+    transaction.set(usernameRef(username), { uid: data.uid, username, createdAt: new Date(), updatedAt: new Date() });
+    if (userData.role === "farmer") {
+      transaction.set(db.collection("farmers").doc(data.uid), {
       uid: data.uid, fullname: userData.fullname, fullnameLower: userData.fullnameLower,
       username: userData.username, usernameLower: userData.usernameLower, email: userData.email,
       profilePicture: userData.profilePicture, profilePictureId: userData.profilePictureId,
       description: "", location: userData.location, rating: 0, reviewCount: 0,
       verified: false, verificationStatus: "not_applied", createdAt: new Date(), updatedAt: new Date(),
     });
-  }
-  await batch.commit();
+    }
+  });
+
+  const created = await userRef.get();
+  if (created.exists) return { uid: data.uid, ...created.data() };
 
   return {
     uid: data.uid,
@@ -232,7 +321,9 @@ export async function getUserProfile(uid, requesterUid) {
 
   let profilePicture = data.profilePicture || "";
   let profilePictureId = data.profilePictureId || "";
-  let verified = data.verified === true;
+  // users/{uid}.role is authoritative. A stale farmers/{uid} record may
+  // enrich a farmer profile, but must never turn a consumer/admin into one.
+  let verified = data.role === "farmer" && data.verified === true;
 
   /*
    * Preserve existing farmer enrichment.
@@ -248,7 +339,7 @@ export async function getUserProfile(uid, requesterUid) {
       if (farmerSnapshot.exists) {
         const farmerData = farmerSnapshot.data();
 
-        if (farmerData.verified === true) {
+        if (data.role === "farmer" && farmerData.verified === true) {
           verified = true;
         }
 
@@ -280,6 +371,115 @@ export async function getUserProfile(uid, requesterUid) {
   }, requesterUid);
 }
 
+async function getTransactionStatistics(uid) {
+  // Aggregate queries avoid transferring every inquiry on each profile view.
+  // An inquiry has distinct consumer/farmer participants, so these two sides
+  // are disjoint under the transaction model.
+  const count = async (field, status) => {
+    let query = db.collection("inquiries").where(field, "==", uid);
+    if (status) query = query.where("status", "==", status);
+    const snapshot = await query.count().get();
+    return Number(snapshot.data().count || 0);
+  };
+  const [consumerTotal, farmerTotal, consumerCompleted, farmerCompleted, consumerResolved, farmerResolved, consumerCancelled, farmerCancelled] = await Promise.all([
+    count("consumerId"), count("farmerId"),
+    count("consumerId", "completed"), count("farmerId", "completed"),
+    count("consumerId", "resolved"), count("farmerId", "resolved"),
+    count("consumerId", "cancelled"), count("farmerId", "cancelled"),
+  ]);
+  const total = consumerTotal + farmerTotal;
+  const completed = consumerCompleted + farmerCompleted + consumerResolved + farmerResolved;
+  const cancelled = consumerCancelled + farmerCancelled;
+  const finalized = completed + cancelled;
+  return {
+    total,
+    completed,
+    cancelled,
+    active: Math.max(0, total - finalized),
+    successRate: finalized > 0 ? Math.round((completed / finalized) * 100) : null,
+  };
+}
+
+async function getFarmerProfileStatistics(uid, role) {
+  if (role !== "farmer") return { activeProducts: null, averageRating: null, reviewCount: 0 };
+  const [farmerSnapshot, countSnapshot] = await Promise.all([
+    db.collection("farmers").doc(uid).get(),
+    db.collection("products").where("farmerId", "==", uid).where("available", "==", true).count().get(),
+  ]);
+  const farmer = farmerSnapshot.exists ? farmerSnapshot.data() : {};
+  return {
+    activeProducts: Number(countSnapshot.data().count || 0),
+    averageRating: Number(farmer.rating || 0) || null,
+    reviewCount: Number(farmer.reviewCount || 0),
+  };
+}
+
+export async function getPublicProfile(uid) {
+  // Pass no requester UID so this endpoint is always the same public-safe
+  // projection, including when the profile owner uses "View as Others".
+  const profile = await getUserProfile(uid, null);
+  if (!profile) return null;
+  const [transactions, farmer] = await Promise.all([
+    getTransactionStatistics(uid),
+    getFarmerProfileStatistics(uid, profile.role),
+  ]);
+  return {
+    profile,
+    stats: { transactions, reputation: { averageRating: farmer.averageRating, reviewCount: farmer.reviewCount }, farmer: { activeProducts: farmer.activeProducts } },
+  };
+}
+
+export async function getPublicProfileByUsername(value) {
+  const username = normalizeUsername(value);
+
+  if (!USERNAME_PATTERN.test(username)) {
+    return null;
+  }
+
+  // 1. Canonical username reservation
+  const indexed = await usernameRef(username).get();
+
+  if (indexed.exists) {
+    const uid = indexed.data()?.uid;
+
+    if (!uid) return null;
+
+    return getPublicProfile(uid);
+  }
+
+  // 2. Existing normalized user records
+  const normalized = await db
+    .collection("users")
+    .where("usernameLower", "==", username)
+    .limit(2)
+    .get();
+
+  if (normalized.size > 1) {
+    throw createError("Conflicting username records.", 409);
+  }
+
+  if (normalized.size === 1) {
+    return getPublicProfile(normalized.docs[0].id);
+  }
+
+  // 3. Legacy registration records
+  const legacy = await db
+    .collection("users")
+    .where("username", "==", username)
+    .limit(2)
+    .get();
+
+  if (legacy.size > 1) {
+    throw createError("Conflicting username records.", 409);
+  }
+
+  if (legacy.size === 1) {
+    return getPublicProfile(legacy.docs[0].id);
+  }
+
+  return null;
+}
+
 /*
  * ============================================================
  * UPDATE USER PROFILE
@@ -302,7 +502,8 @@ export async function updateUser(uid, data) {
     updates.fullnameLower = updates.fullname.trim().toLowerCase();
   }
   if (typeof updates.username === "string") {
-    updates.usernameLower = updates.username.trim().toLowerCase();
+    updates.username = assertValidUsername(updates.username);
+    updates.usernameLower = updates.username;
   }
 
   if (Object.keys(updates).length === 0) {
@@ -320,10 +521,7 @@ export async function updateUser(uid, data) {
     throw createError("Phone changes require a dedicated Firebase phone re-verification flow.", 403);
   }
 
-  await userRef.update({
-    ...removeUndefined(updates),
-    updatedAt: new Date(),
-  });
+  await commitProfileUpdates(uid, updates);
 
   return getUserProfile(uid);
 }
@@ -379,29 +577,16 @@ export async function updateMyProfile(uid, data = {}) {
     throw createError("No valid profile fields to update.", 400);
   }
 
-  if (Object.keys(userUpdates).length > 0) {
-    await userRef.update({
-      ...removeUndefined(userUpdates),
-      updatedAt: new Date(),
-    });
+  if (typeof userUpdates.username === "string") {
+    userUpdates.username = assertValidUsername(userUpdates.username);
+    userUpdates.usernameLower = userUpdates.username;
   }
 
-  if (Object.keys(farmerUpdates).length > 0) {
-    const farmerRef = db.collection("farmers").doc(uid);
-
-    const farmerSnapshot = await farmerRef.get();
-
-    if (farmerSnapshot.exists) {
-      await farmerRef.update({
-        ...removeUndefined(farmerUpdates),
-        updatedAt: new Date(),
-      });
-    }
-    /*
-     * If farmers/{uid} is missing, users/{uid} remains the source of
-     * truth. Registering sets both docs, so this is a stale-data guard.
-     */
-  }
+  await commitProfileUpdates(
+    uid,
+    userUpdates,
+    Object.keys(farmerUpdates).length > 0 ? farmerUpdates : null,
+  );
 
   return getUserProfile(uid);
 }

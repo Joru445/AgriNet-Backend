@@ -1,9 +1,26 @@
 import { randomBytes, createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 
 import { adminAuth, db } from "../../config/firebase.js";
 
 const ACTIVITY_INTERVAL_MS = 15 * 60 * 1000;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
+const sessionEvents = new EventEmitter();
+sessionEvents.setMaxListeners(0);
+
+function revocationEvent(uid, sessionId) {
+  return `${uid}:${sessionId}`;
+}
+
+export function subscribeToSessionRevocation(uid, sessionId, callback) {
+  const event = revocationEvent(uid, sessionId);
+  sessionEvents.once(event, callback);
+  return () => sessionEvents.off(event, callback);
+}
+
+function notifySessionRevoked(uid, sessionId, code = "SESSION_REVOKED") {
+  sessionEvents.emit(revocationEvent(uid, sessionId), code);
+}
 
 function createError(message, statusCode, code) {
   const error = new Error(message);
@@ -195,6 +212,7 @@ export async function revokeSession(uid, sessionId, reason = "remote-logout") {
     revokedReason: reason,
     updatedAt: new Date(),
   });
+  notifySessionRevoked(uid, sessionId);
   recordSecurityEvent(uid, "session-terminated", sessionId, { reason }).catch(() => {});
   return { revoked: true, alreadyRevoked: false };
 }
@@ -208,6 +226,7 @@ export async function revokeOtherSessions(uid, currentSessionId) {
     batch.update(doc.ref, {
       status: "revoked", revokedAt: new Date(), revokedReason: "logout-others", updatedAt: new Date(),
     });
+    notifySessionRevoked(uid, doc.id);
     count += 1;
   }
   if (count) await batch.commit();
@@ -222,6 +241,7 @@ export async function revokeAllSessions(uid) {
     batch.update(doc.ref, {
       status: "revoked", revokedAt: new Date(), revokedReason: "logout-all", updatedAt: new Date(),
     });
+    notifySessionRevoked(uid, doc.id);
   }
   if (!snapshot.empty) await batch.commit();
 
