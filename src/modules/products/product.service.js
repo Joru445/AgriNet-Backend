@@ -205,6 +205,13 @@ export function parseMarketplaceFilters(query) {
     filters.groupId = query.groupId;
   }
 
+  // Keep default relevance cursor-safe. Freshness is the globally indexed
+  // signal available to every public listing; richer relevance needs a
+  // materialized score/search index rather than browser-side page sorting.
+  if (["relevant", "newest", "price-low", "price-high", "rating"].includes(String(query.sort))) {
+    filters.sort = String(query.sort);
+  }
+
   return filters;
 }
 
@@ -237,6 +244,10 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
     }
   }
 
+  const sort = filters.sort || "relevant";
+  const sortField = sort === "price-low" || sort === "price-high" ? "price" : sort === "rating" ? "ratingSummary.average" : "createdAt";
+  const sortDirection = sort === "price-low" ? "asc" : "desc";
+
   // Build the Firestore query with equality filters BEFORE ordering.
   // Firestore allows equality filters on any field alongside an orderBy
   // as long as the filtered field is not part of a range filter.
@@ -266,13 +277,14 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   const snapshots = await Promise.all(chunks.map(async (chunk) => {
     let q = baseRef;
     if (chunk) q = q.where("farmerId", "in", chunk);
-    q = q.orderBy("createdAt", "desc").orderBy("__name__");
-    if (decoded) q = q.startAfter(new Date(decoded.createdAtMs), decoded.docId);
+    q = q.orderBy(sortField, sortDirection).orderBy("__name__");
+    if (decoded) q = q.startAfter(sortField === "createdAt" ? new Date(decoded.createdAtMs) : decoded.createdAtMs, decoded.docId);
     return q.limit(effectiveLimit + 1).get();
   }));
   const allDocs = snapshots.flatMap((s) => s.docs).sort((a, b) => {
-    const delta = (serializeTimestamp(b.data().createdAt) ?? 0) -
-      (serializeTimestamp(a.data().createdAt) ?? 0);
+    const aValue = sortField === "createdAt" ? (serializeTimestamp(a.data().createdAt) ?? 0) : sortField === "price" ? Number(a.data().price ?? 0) : Number(a.data().ratingSummary?.average ?? 0);
+    const bValue = sortField === "createdAt" ? (serializeTimestamp(b.data().createdAt) ?? 0) : sortField === "price" ? Number(b.data().price ?? 0) : Number(b.data().ratingSummary?.average ?? 0);
+    const delta = sortDirection === "asc" ? aValue - bValue : bValue - aValue;
     return delta || a.id.localeCompare(b.id);
   });
   const hasMore = allDocs.length > effectiveLimit;
@@ -316,8 +328,8 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   let nextCursor = null;
   if (lastDoc && hasMore) {
     const lastData = lastDoc.data();
-    const lastCreatedAtMs = serializeTimestamp(lastData.createdAt);
-    nextCursor = encodeCursor(lastCreatedAtMs, lastDoc.id);
+    const cursorValue = sortField === "createdAt" ? serializeTimestamp(lastData.createdAt) : sortField === "price" ? Number(lastData.price ?? 0) : Number(lastData.ratingSummary?.average ?? 0);
+    nextCursor = encodeCursor(cursorValue, lastDoc.id);
   }
 
   return {

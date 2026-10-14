@@ -16,10 +16,10 @@ test("sensitive product writes use backend only", () => {
   const service = source("frontend/src/services/product.service.js");
   assert.match(service, /JSON\.stringify\(productPayload\(productData\)\)/);
 });
-test("privacy and group membership restrictions are present", () => {
+test("private profiles and group membership records are backend-only", () => {
   const rules = source("frontend/firestore.rules");
-  assert.match(rules, /match \/users\/\{userId\}[\s\S]*?allow read: if \(isSignedIn\(\)/);
-  assert.match(rules, /match \/group-memberships\/\{membershipId\}/);
+  assert.match(rules, /match \/users\/\{userId\}[\s\S]*?allow read: if false;/);
+  assert.match(rules, /match \/group-memberships\/\{membershipId\}[\s\S]*?allow get, list: if false;/);
 });
 test("messages and standard inquiries have atomic idempotence/reservations", () => {
   assert.match(source("backend/src/modules/messages/message.service.js"), /clientMessageId[\s\S]*?runTransaction/);

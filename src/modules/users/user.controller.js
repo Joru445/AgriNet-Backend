@@ -9,6 +9,7 @@ import {
   updateUserStatus,
   updateManagedUser,
   updateNotificationPreferences,
+  updateVerifiedPhone,
   deleteUserProfile,
   searchUsers,
   getMyPrivateProfile,
@@ -21,6 +22,9 @@ const CREATE_ALLOWED_FIELDS = [
   "email",
   "phone",
   "location",
+  "profilePicture",
+  "profilePictureId",
+  "role",
 ];
 
 export async function createUserController(
@@ -29,6 +33,12 @@ export async function createUserController(
   next,
 ) {
   try {
+    // Bootstrap is self-service only. Administrative roles are assigned by
+    // trusted operational tooling, never by a client-supplied registration
+    // payload.
+    if (!["consumer", "farmer"].includes(req.body.role)) {
+      return res.status(400).json({ success: false, message: "Registration role must be consumer or farmer." });
+    }
     const body = {};
 
     for (const field of CREATE_ALLOWED_FIELDS) {
@@ -40,7 +50,7 @@ export async function createUserController(
     const data = {
       ...body,
       uid: req.user.uid,
-      role: "consumer",
+      role: req.body.role,
     };
 
     const user = await createUser(data);
@@ -305,4 +315,11 @@ export async function updateNotificationPreferencesController(
   } catch (error) {
     next(error);
   }
+}
+
+export async function updateVerifiedPhoneController(req, res, next) {
+  try {
+    const user = await updateVerifiedPhone(req.user.uid, req.user.phoneVerified, req.body.phone);
+    return res.status(200).json({ success: true, user });
+  } catch (error) { return next(error); }
 }

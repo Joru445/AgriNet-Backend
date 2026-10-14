@@ -20,6 +20,7 @@ import {
   updateUserStatusController,
   updateManagedUserController,
   updateNotificationPreferencesController,
+  updateVerifiedPhoneController,
   deleteUserProfileController,
   searchUsersController,
   getMyPrivateProfileController,
@@ -91,6 +92,13 @@ router.patch(
   updateNotificationPreferencesController,
 );
 
+router.patch(
+  "/me/verified-phone",
+  authenticate,
+  requireActiveAccount,
+  updateVerifiedPhoneController,
+);
+
 router.get(
   "/me/profile",
   authenticate,
@@ -122,7 +130,6 @@ router.patch(
 router.post(
   "/",
   authenticate,
-  requireActiveAccount,
   createUserController,
 );
 

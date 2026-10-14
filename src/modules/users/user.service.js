@@ -77,9 +77,7 @@ export async function createUser(data) {
 
   const existingUser = await userRef.get();
 
-  if (existingUser.exists) {
-    throw createError("User profile already exists.", 409);
-  }
+  if (existingUser.exists) return { uid: data.uid, ...existingUser.data() };
 
   const userData = {
     uid: data.uid,
@@ -91,8 +89,8 @@ export async function createUser(data) {
     email: data.email || "",
     role: data.role,
 
-    profilePicture: "",
-    profilePictureId: "",
+    profilePicture: data.profilePicture || "",
+    profilePictureId: data.profilePictureId || "",
 
     phone: data.phone || "",
     bio: "",
@@ -114,12 +112,32 @@ export async function createUser(data) {
     throw createError("Invalid user role.", 400);
   }
 
-  await userRef.set(userData);
+  const batch = db.batch();
+  batch.set(userRef, userData);
+  if (userData.role === "farmer") {
+    batch.set(db.collection("farmers").doc(data.uid), {
+      uid: data.uid, fullname: userData.fullname, fullnameLower: userData.fullnameLower,
+      username: userData.username, usernameLower: userData.usernameLower, email: userData.email,
+      profilePicture: userData.profilePicture, profilePictureId: userData.profilePictureId,
+      description: "", location: userData.location, rating: 0, reviewCount: 0,
+      verified: false, verificationStatus: "not_applied", createdAt: new Date(), updatedAt: new Date(),
+    });
+  }
+  await batch.commit();
 
   return {
     uid: data.uid,
     ...userData,
   };
+}
+
+export async function updateVerifiedPhone(uid, phoneVerified, phone) {
+  if (!phoneVerified) throw createError("Link and verify a phone number first.", 403);
+  if (!phone || typeof phone !== "string") throw createError("Verified phone number is required.", 400);
+  const ref = db.collection("users").doc(uid);
+  if (!(await ref.get()).exists) throw createError("User profile not found.", 404);
+  await ref.update({ phone, updatedAt: new Date() });
+  return getUserProfile(uid, uid);
 }
 
 export async function getMyPrivateProfile(uid) {

@@ -113,8 +113,6 @@ async function getManagersWithPermission(groupId, permission) {
  * Notify managers when a farmer applies to a group.
  */
 export function notifyApplicationReceived({ groupId, applicantId }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.APPLICATION_RECEIVED;
-
   getManagersWithPermission(groupId, "applications.view")
     .then(async (managerIds) => {
       if (managerIds.length === 0) return;
@@ -149,8 +147,6 @@ export function notifyApplicationReceived({ groupId, applicantId }) {
  * Notify a farmer when their application is approved.
  */
 export function notifyApplicationApproved({ groupId, applicantId, groupName }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.APPLICATION_APPROVED;
-
   Promise.all([
     groupName ? Promise.resolve(groupName) : getGroupName(groupId),
     getUserProfile(applicantId),
@@ -177,8 +173,6 @@ export function notifyApplicationApproved({ groupId, applicantId, groupName }) {
  * Notify a farmer when their application is rejected.
  */
 export function notifyApplicationRejected({ groupId, applicantId, groupName }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.APPLICATION_REJECTED;
-
   Promise.all([
     groupName ? Promise.resolve(groupName) : getGroupName(groupId),
     getUserProfile(applicantId),
@@ -205,8 +199,6 @@ export function notifyApplicationRejected({ groupId, applicantId, groupName }) {
  * Notify a farmer when their membership is removed.
  */
 export function notifyMembershipRemoved({ groupId, userId, groupName }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.MEMBERSHIP_REMOVED;
-
   Promise.all([
     groupName ? Promise.resolve(groupName) : getGroupName(groupId),
     getUserProfile(userId),
@@ -233,8 +225,6 @@ export function notifyMembershipRemoved({ groupId, userId, groupName }) {
  * Notify a user when they are assigned as a group manager.
  */
 export function notifyManagerAssigned({ groupId, userId, assignedBy }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.MANAGER_ASSIGNED;
-
   Promise.all([
     getGroupName(groupId),
     getUserProfile(userId),
@@ -261,8 +251,6 @@ export function notifyManagerAssigned({ groupId, userId, assignedBy }) {
  * Notify a manager when their permissions are updated.
  */
 export function notifyManagerPermissionsUpdated({ groupId, userId, updatedBy }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.MANAGER_PERMISSIONS_UPDATED;
-
   getGroupName(groupId)
     .then((groupName) => {
       createNotificationFireAndForget({
@@ -286,8 +274,6 @@ export function notifyManagerPermissionsUpdated({ groupId, userId, updatedBy }) 
  * Notify a user when their manager assignment is removed.
  */
 export function notifyManagerRemoved({ groupId, userId, removedBy, groupName }) {
-  const eventType = GROUP_NOTIFICATION_TYPES.MANAGER_REMOVED;
-
   (groupName ? Promise.resolve(groupName) : getGroupName(groupId))
     .then((name) => {
       createNotificationFireAndForget({

@@ -45,6 +45,11 @@ const router = Router();
 // Public affiliation data deliberately exposes only approved memberships and
 // the associated public group metadata. It is used by public farmer profiles.
 router.get("/user/:userId/approved-groups", getUserApprovedGroupsController);
+// Discovery documents are public and contain no membership, manager, or
+// contact data. All relationship routes remain session-protected below.
+router.get("/", listGroupsController);
+router.get("/:groupId/member-count", getGroupMemberCountController);
+router.get("/:groupId", getGroupController);
 
 router.use(authenticate, requireActiveAccount);
 
@@ -54,9 +59,6 @@ router.get("/me/memberships", getMyMembershipsController);
 router.get("/me/managed", getMyManagedGroupsController);
 
 // ── Public group listing (authenticated users) ────────────────
-router.get("/", listGroupsController);
-router.get("/:groupId", getGroupController);
-router.get("/:groupId/member-count", getGroupMemberCountController);
 
 // ── Group management ──────────────────────────────────────────
 router.post(

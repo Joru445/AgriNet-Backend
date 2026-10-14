@@ -14,6 +14,11 @@ function requiresDeviceSession(req) {
   return true;
 }
 
+function isProfileBootstrap(req) {
+  const path = req.originalUrl.split("?")[0];
+  return req.method === "POST" && path === "/api/v1/users";
+}
+
 export async function authenticate(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
@@ -41,20 +46,20 @@ export async function authenticate(req, res, next) {
       .doc(decodedToken.uid)
       .get();
 
-    if (!userDoc.exists) {
+    if (!userDoc.exists && !isProfileBootstrap(req)) {
       return res.status(403).json({
         success: false,
         message: "User profile not found.",
       });
     }
 
-    const userData = userDoc.data();
+    const userData = userDoc.exists ? userDoc.data() : {};
 
     req.user = {
       uid: decodedToken.uid,
       email: decodedToken.email || userData.email || null,
-      role: userData.role,
-      status: userData.status,
+      role: userData.role || null,
+      status: userData.status || "active",
       suspension: userData.suspension || null,
       // The linked Firebase Auth phone number (not users.phone) is proof of OTP.
       // Refreshing an ID token after account linking updates this claim.
