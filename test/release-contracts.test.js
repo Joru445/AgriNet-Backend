@@ -10,6 +10,12 @@ test("unverified farmers may sell through the API", () => {
   assert.match(routes, /router\.post\("\/", \.\.\.farmerAuth/);
   assert.doesNotMatch(routes, /router\.post\([^\n]*requireVerifiedFarmer/);
 });
+test("registration preserves unverified farmer profiles", () => {
+  const users = source("backend/src/modules/users/user.service.js");
+  assert.match(users, /export async function createUser/);
+  assert.match(users, /if \(userData\.role === "farmer"\)/);
+  assert.match(users, /verified: false, verificationStatus: "not_applied"/);
+});
 test("sensitive product writes use backend only", () => {
   const rules = source("frontend/firestore.rules");
   assert.match(rules, /match \/products\/\{productId\}[\s\S]*?allow create, update, delete: if false;/);
