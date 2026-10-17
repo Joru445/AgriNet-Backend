@@ -37,6 +37,15 @@ test("public profile resolution preserves the authoritative platform role", () =
     "the username resolver must be registered before the generic UID route",
   );
 });
+test("marketplace defaults to the public catalog and applies availability before pagination", () => {
+  const service = source("backend/src/modules/products/product.service.js");
+  const controller = source("backend/src/modules/products/product.controller.js");
+  assert.match(controller, /parseMarketplaceFilters\(req\.query\)/);
+  assert.match(service, /if \(filters\.available !== undefined\)/);
+  assert.match(service, /ref = ref\.where\("available", "==", filters\.available\)/);
+  assert.match(service, /q\.limit\(effectiveLimit \+ 1\)\.get\(\)/);
+  assert.match(service, /const hasMore = allDocs\.length > effectiveLimit/);
+});
 test("device-session bootstrap is authenticated but exempt from session assertion", () => {
   const auth = source("backend/src/middleware/auth.middleware.js");
   const sessions = source("backend/src/modules/sessions/session.service.js");
@@ -62,4 +71,35 @@ test("private profiles and group membership records are backend-only", () => {
 test("messages and standard inquiries have atomic idempotence/reservations", () => {
   assert.match(source("backend/src/modules/messages/message.service.js"), /clientMessageId[\s\S]*?runTransaction/);
   assert.match(source("backend/src/modules/inquiries/inquiry.service.js"), /reservedStock: committed \+ quantity/);
+});
+
+test("inquiries expose six server-side status groups with bounded cursors", () => {
+  const service = source("backend/src/modules/inquiries/inquiry.service.js");
+  const controller = source("backend/src/modules/inquiries/inquiry.controller.js");
+  assert.match(service, /INQUIRY_GROUPS/);
+  assert.match(service, /where\("status", "in", INQUIRY_GROUPS\[group\]\)/);
+  assert.match(service, /Math\.min\(Math\.max\(Math\.floor\(pageSize/);
+  assert.match(controller, /const group = req\.query\.group/);
+});
+
+test("favorites filter and hydrate only the requested cursor page", () => {
+  const service = source("backend/src/modules/favorites/favorite.service.js");
+  const controller = source("backend/src/modules/favorites/favorite.controller.js");
+  assert.match(service, /where\("type", "==", type\)/);
+  assert.match(service, /db\.getAll/);
+  assert.match(service, /countQuery/);
+  assert.match(controller, /const \{ limit = 20, cursor, type \}/);
+  assert.match(service, /includeTotal = true/);
+  assert.match(service, /if \(includeTotal\)/);
+  assert.match(controller, /includeTotal !== "false"/);
+});
+
+test("inquiry group counts are authenticated aggregation queries", () => {
+  const service = source("backend/src/modules/inquiries/inquiry.service.js");
+  const controller = source("backend/src/modules/inquiries/inquiry.controller.js");
+  const routes = source("backend/src/modules/inquiries/inquiry.routes.js");
+  assert.match(service, /getInquiryGroupCounts/);
+  assert.match(service, /\.count\(\)\.get\(\)/);
+  assert.match(controller, /getInquiryGroupCountsController/);
+  assert.match(routes, /router\.get\("\/group-counts", \.\.\.auth/);
 });

@@ -8,10 +8,16 @@ import {
 
 export async function listFavoritesController(req, res, next) {
   try {
-    const { limit = 20, cursor } = req.query;
+    const { limit = 20, cursor, type } = req.query;
+    const includeTotal = req.query.includeTotal;
+    if (type && !["product", "farmer"].includes(type)) {
+      return res.status(400).json({ success: false, message: "type must be 'product' or 'farmer'." });
+    }
     const result = await listFavorites(req.user.uid, {
       limit: Math.min(100, Math.max(1, Number(limit))),
       cursor: cursor || undefined,
+      type: type || undefined,
+      includeTotal: includeTotal !== "false" && includeTotal !== "0",
     });
 
     res.status(200).json({
@@ -22,6 +28,7 @@ export async function listFavoritesController(req, res, next) {
         limit: Number(limit) || 20,
         cursor: result.cursor,
         hasMore: result.hasMore,
+        type: type || null,
       },
     });
   } catch (error) {

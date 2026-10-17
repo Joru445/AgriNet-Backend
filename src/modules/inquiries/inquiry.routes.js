@@ -7,6 +7,7 @@ import { env } from "../../config/env.js";
 
 import {
   getInquiriesController,
+  getInquiryGroupCountsController,
   getInquiryByIdController,
   acceptInquiryController,
   startTransactionController,
@@ -32,6 +33,7 @@ const writeLimit = rateLimit({ max: env.rateLimit.writeMax });
  */
 
 router.get("/", ...auth, getInquiriesController);
+router.get("/group-counts", ...auth, getInquiryGroupCountsController);
 router.get("/stream", ...auth, streamInquiriesController);
 router.get("/:id", ...auth, getInquiryByIdController);
 

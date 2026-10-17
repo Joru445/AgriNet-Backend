@@ -4,7 +4,15 @@ import {
   getInquiryNotificationId,
 } from "../notifications/notification.service.js";
 
-const INQUIRY_PAGE_SIZE = 50;
+const INQUIRY_PAGE_SIZE = 12;
+export const INQUIRY_GROUPS = Object.freeze({
+  requests: ["pending", "awaiting_agreement"],
+  confirmed: ["accepted", "reserved", "confirmed"],
+  preparation: ["preparing", "ready"],
+  "in-progress": ["ongoing", "awaiting_proof", "proof_submitted"],
+  completed: ["completed", "resolved"],
+  cancelled: ["cancelled"],
+});
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -109,27 +117,32 @@ function isListingExpired(product) {
  * ============================================================
  */
 
-export async function getInquiries(uid, role, { cursor = null, limit: pageSize = INQUIRY_PAGE_SIZE } = {}) {
+export async function getInquiries(uid, role, { cursor = null, limit: pageSize = INQUIRY_PAGE_SIZE, group = null } = {}) {
   if (!uid || !role) {
     throw createError("Missing user information.", 400);
   }
 
-  pageSize = Math.min(Math.max(Math.floor(pageSize), 1), INQUIRY_PAGE_SIZE);
+  pageSize = Math.min(Math.max(Math.floor(pageSize || INQUIRY_PAGE_SIZE), 1), INQUIRY_PAGE_SIZE);
+  if (group && group !== "all" && !INQUIRY_GROUPS[group]) throw createError("Invalid inquiry group.", 400);
 
   const field = role === "farmer" ? "farmerId" : "consumerId";
 
   let query = db
     .collection("inquiries")
-    .where(field, "==", uid)
-    .orderBy("createdAt", "desc")
+    .where(field, "==", uid);
+  if (group && group !== "all") query = query.where("status", "in", INQUIRY_GROUPS[group]);
+  query = query.orderBy("createdAt", "desc")
     .orderBy("__name__", "asc")
     .limit(pageSize + 1);
 
   if (cursor) {
     const cursorDoc = await db.collection("inquiries").doc(cursor).get();
-    if (cursorDoc.exists) {
+    if (cursorDoc.exists && cursorDoc.data()[field] === uid &&
+        (!group || group === "all" || INQUIRY_GROUPS[group].includes(cursorDoc.data().status))) {
       const cursorData = cursorDoc.data();
       query = query.startAfter(cursorData.createdAt, cursorDoc.id);
+    } else {
+      throw createError("Invalid inquiry cursor.", 400);
     }
   }
 
@@ -141,7 +154,18 @@ export async function getInquiries(uid, role, { cursor = null, limit: pageSize =
 
   const items = docs.map(serializeInquiry);
 
-  return { items, cursor: nextCursor, hasMore };
+  return { items, cursor: nextCursor, hasMore, group: group || "all" };
+}
+
+export async function getInquiryGroupCounts(uid, role) {
+  if (!uid || !role) throw createError("Missing user information.", 400);
+  const fields = role === "farmer" ? ["farmerId"] : role === "consumer" ? ["consumerId"] : ["consumerId", "farmerId"];
+  const entries = await Promise.all(Object.entries(INQUIRY_GROUPS).map(async ([group, statuses]) => {
+    const counts = await Promise.all(fields.map((field) => db.collection("inquiries")
+      .where(field, "==", uid).where("status", "in", statuses).count().get()));
+    return [group, counts.reduce((total, snapshot) => total + Number(snapshot.data().count || 0), 0)];
+  }));
+  return Object.fromEntries(entries);
 }
 
 /*

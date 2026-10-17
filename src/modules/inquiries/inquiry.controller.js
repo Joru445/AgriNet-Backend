@@ -1,5 +1,6 @@
 import {
   getInquiries,
+  getInquiryGroupCounts,
   getInquiryById,
   acceptInquiry,
   startTransaction,
@@ -24,8 +25,9 @@ export async function getInquiriesController(req, res, next) {
   try {
     const cursor = req.query.cursor || null;
     const limit = req.query.limit ? Number(req.query.limit) : undefined;
+    const group = req.query.group || null;
 
-    const result = await getInquiries(req.user.uid, req.user.role, { cursor, limit });
+    const result = await getInquiries(req.user.uid, req.user.role, { cursor, limit, group });
 
     res.status(200).json({
       success: true,
@@ -34,6 +36,7 @@ export async function getInquiriesController(req, res, next) {
         limit: result.items.length,
         cursor: result.cursor,
         hasMore: result.hasMore,
+        group: result.group,
       },
     });
   } catch (error) {
@@ -52,6 +55,13 @@ export async function getInquiryByIdController(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+export async function getInquiryGroupCountsController(req, res, next) {
+  try {
+    const counts = await getInquiryGroupCounts(req.user.uid, req.user.role);
+    res.status(200).json({ success: true, data: counts });
+  } catch (error) { next(error); }
 }
 
 export async function acceptInquiryController(req, res, next) {
@@ -161,10 +171,14 @@ export async function advancePreorderController(req, res, next) {
 export async function streamInquiriesController(req, res, next) {
   try {
     const field = req.user.role === "farmer" ? "farmerId" : "consumerId";
-    openRealtimeStream(req, res, (send, fail) => db.collection("inquiries")
-      .where(field, "==", req.user.uid)
-      .orderBy("createdAt", "desc")
-      .limit(50)
+    let query = db.collection("inquiries").where(field, "==", req.user.uid);
+    if (req.query.scope === "actions") {
+      const statuses = req.user.role === "farmer"
+        ? ["pending", "awaiting_agreement", "proof_submitted", "completed"]
+        : ["accepted", "reserved", "confirmed", "ongoing", "awaiting_proof", "completed"];
+      query = query.where("status", "in", statuses);
+    }
+    openRealtimeStream(req, res, (send, fail) => query.orderBy("createdAt", "desc").limit(50)
       .onSnapshot((snapshot) => send(snapshot.docs.map(streamInquiry)), () => fail()));
   } catch (error) { next(error); }
 }

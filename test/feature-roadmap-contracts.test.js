@@ -52,10 +52,10 @@ test("buyer actions have UI affordances for agreement, handover, and seller read
   assert.match(ui, /Start handover/);
 });
 test("expired products remain available to view, not order, under unavailable filter", () => {
-  const hook = read("frontend/src/hooks/useMarketplace.js");
+  const catalog = read("frontend/src/utils/marketplaceCatalog.js");
   const card = read("frontend/src/components/products/ProductCard.jsx");
-  assert.match(hook, /isProductExpired\(product\) && !filters\.showUnavailable/);
-  assert.match(hook, /getProductAvailability\(product\)/);
+  assert.match(catalog, /isProductExpired\(product\) && !filters\.showUnavailable/);
+  assert.match(catalog, /getProductAvailability\(product\)/);
   assert.match(card, /INQUIRY_STATE\.EXPIRED/);
   assert.doesNotMatch(card, /Expired · Unavailable/);
   assert.match(read("backend/src/modules/inquiries/inquiry.service.js"), /isListingExpired\(productData\)/);
