@@ -179,6 +179,9 @@ export async function streamInquiriesController(req, res, next) {
       query = query.where("status", "in", statuses);
     }
     openRealtimeStream(req, res, (send, fail) => query.orderBy("createdAt", "desc").limit(50)
-      .onSnapshot((snapshot) => send(snapshot.docs.map(streamInquiry)), () => fail()));
+      .onSnapshot(
+        (snapshot) => send(snapshot.docs.map(streamInquiry)),
+        (error) => fail("STREAM_ERROR", error),
+      ));
   } catch (error) { next(error); }
 }

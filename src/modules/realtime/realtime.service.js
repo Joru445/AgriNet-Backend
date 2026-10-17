@@ -1,4 +1,5 @@
 import { assertActiveSession, subscribeToSessionRevocation } from "../sessions/session.service.js";
+import { env } from "../../config/env.js";
 
 const REVALIDATE_INTERVAL_MS = 30_000;
 
@@ -23,10 +24,43 @@ export function openRealtimeStream(req, res, attachSnapshotListener) {
   res.flushHeaders();
 
   const send = (data) => writeEvent(res, "snapshot", data);
-  const fail = (code = "STREAM_ERROR") => writeEvent(res, "error", { code });
-  const unsubscribe = attachSnapshotListener(send, fail);
-  const heartbeat = setInterval(() => writeEvent(res, "ping", {}), 20_000);
-  const revalidate = setInterval(async () => {
+  let closed = false;
+  let heartbeat = null;
+  let revalidate = null;
+  let unsubscribeRevocation = () => {};
+  const sanitize = (error) => ({
+    code: error?.code || error?.name || "UNKNOWN",
+    message: typeof error?.message === "string" ? error.message : "Unknown stream failure",
+  });
+  const fail = (code = "STREAM_ERROR", cause = null) => {
+    const detail = sanitize(cause);
+    console.error("Realtime stream failure", {
+      endpoint: req.originalUrl?.split("?")[0],
+      stream: req.path,
+      role: req.user?.role || null,
+      scope: req.query?.scope || null,
+      phase: "listener",
+      code,
+      message: detail.message,
+      ...(env.nodeEnv !== "production" ? { stack: cause?.stack } : {}),
+    });
+    if (res.writableEnded || closed) return;
+    writeEvent(res, "error", {
+      code,
+      message: "Inquiry updates are temporarily unavailable.",
+      retryable: !["SESSION_REVOKED", "SESSION_NOT_FOUND", "SESSION_BINDING_MISMATCH"].includes(code),
+    });
+    close();
+  };
+  let unsubscribe;
+  try {
+    unsubscribe = attachSnapshotListener(send, fail);
+  } catch (error) {
+    fail("STREAM_ERROR", error);
+  }
+  if (closed) return () => {};
+  heartbeat = setInterval(() => writeEvent(res, "ping", {}), 20_000);
+  revalidate = setInterval(async () => {
     try {
       await assertActiveSession(req.user.uid, req.deviceSession.id);
     } catch (error) {
@@ -34,7 +68,7 @@ export function openRealtimeStream(req, res, attachSnapshotListener) {
       close();
     }
   }, REVALIDATE_INTERVAL_MS);
-  const unsubscribeRevocation = subscribeToSessionRevocation(
+  unsubscribeRevocation = subscribeToSessionRevocation(
     req.user.uid,
     req.deviceSession.id,
     (code) => {
@@ -44,6 +78,8 @@ export function openRealtimeStream(req, res, attachSnapshotListener) {
   );
 
   function close() {
+    if (closed) return;
+    closed = true;
     clearInterval(heartbeat);
     clearInterval(revalidate);
     unsubscribeRevocation();

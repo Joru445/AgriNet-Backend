@@ -120,3 +120,20 @@ test("private realtime streams are session-revalidated without URL credentials",
   assert.match(stream, /session-revoked/);
   assert.match(messages, /:conversationId\/stream/);
 });
+test("username availability is public-safe while writes remain atomic", () => {
+  const routes = read("backend/src/modules/users/user.routes.js");
+  const service = read("backend/src/modules/users/user.service.js");
+  assert.match(routes, /username-availability\/:username/);
+  assert.match(routes, /optionalAuthenticate/);
+  assert.match(service, /checkUsernameAvailability/);
+  assert.match(service, /db\.runTransaction/);
+  assert.match(service, /USERNAME_PATTERN/);
+});
+test("inquiry SSE listener errors are logged safely and close the failed stream", () => {
+  const realtime = read("backend/src/modules/realtime/realtime.service.js");
+  const inquiry = read("backend/src/modules/inquiries/inquiry.controller.js");
+  assert.match(realtime, /Realtime stream failure/);
+  assert.match(realtime, /Inquiry updates are temporarily unavailable/);
+  assert.match(realtime, /close\(\)/);
+  assert.match(inquiry, /fail\("STREAM_ERROR", error\)/);
+});

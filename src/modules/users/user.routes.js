@@ -26,6 +26,7 @@ import {
   getMyPrivateProfileController,
   getPublicProfileController,
   getPublicProfileByUsernameController,
+  checkUsernameAvailabilityController,
 } from "./user.controller.js";
 
 const router = Router();
@@ -102,6 +103,7 @@ router.patch(
 );
 
 // Public profile resolution must precede the generic /:uid route.
+router.get("/username-availability/:username", optionalAuthenticate, checkUsernameAvailabilityController);
 router.get("/by-username/:username", optionalAuthenticate, getPublicProfileByUsernameController);
 router.get("/public/:uid", optionalAuthenticate, getPublicProfileController);
 

@@ -15,6 +15,7 @@ import {
   getMyPrivateProfile,
   getPublicProfile,
   getPublicProfileByUsername,
+  checkUsernameAvailability,
 } from "./user.service.js";
 
 const CREATE_ALLOWED_FIELDS = [
@@ -134,6 +135,13 @@ export async function getPublicProfileByUsernameController(req, res, next) {
     const data = await getPublicProfileByUsername(req.params.username);
     if (!data) return res.status(404).json({ success: false, message: "User profile not found." });
     return res.status(200).json({ success: true, data });
+  } catch (error) { return next(error); }
+}
+
+export async function checkUsernameAvailabilityController(req, res, next) {
+  try {
+    const result = await checkUsernameAvailability(req.params.username, req.user?.uid || null);
+    return res.status(200).json({ success: true, ...result });
   } catch (error) { return next(error); }
 }
 

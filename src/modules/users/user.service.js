@@ -75,6 +75,21 @@ function usernameRef(username) {
   return db.collection(USERNAME_INDEX).doc(username);
 }
 
+export async function checkUsernameAvailability(value, currentUid = null) {
+  const username = normalizeUsername(value);
+  if (!USERNAME_PATTERN.test(username)) {
+    return { available: false, username, reason: "invalid" };
+  }
+  if (RESERVED_USERNAMES.has(username)) {
+    return { available: false, username, reason: "reserved" };
+  }
+  const indexed = await usernameRef(username).get();
+  if (indexed.exists) {
+    return { available: indexed.data()?.uid === currentUid, username, reason: indexed.data()?.uid === currentUid ? null : "taken" };
+  }
+  return { available: true, username, reason: null };
+}
+
 async function commitProfileUpdates(uid, userUpdates, farmerUpdates = null) {
   const userRef = db.collection("users").doc(uid);
   const username = userUpdates.username !== undefined
