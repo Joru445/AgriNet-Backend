@@ -1,20 +1,16 @@
 import { Router } from "express";
-import { adminAuth } from "../../config/firebase.js";
 
 const router = Router();
 
-router.get("/", async (req, res, next) => {
-  try {
-    await adminAuth.listUsers(1);
-
-    res.status(200).json({
-      success: true,
-      message: "AgriNet API is running",
-      firebase: "connected",
-    });
-  } catch (error) {
-    next(error);
-  }
+// Cheap, side-effect-free liveness probe. Do NOT call Firebase Admin APIs
+// (e.g. listUsers) here: that turned an unauthenticated endpoint into a
+// quota-burning attack surface.
+router.get("/", (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "AgriNet API is running",
+    firebase: "configured",
+  });
 });
 
 export default router;

@@ -43,6 +43,26 @@ export function requireSelf(req, res, next) {
   next();
 }
 
+/**
+ * Self-service account deletion, or an admin deleting any account.
+ *
+ * Admins must be able to delete users from the admin console; the admin UI
+ * calls this same `DELETE /users/:uid` route rather than a separate one.
+ */
+export function requireSelfOrAdmin(req, res, next) {
+  const isSelf = req.user.uid === req.params.uid;
+  const isAdmin = req.user.role === "admin";
+
+  if (!isSelf && !isAdmin) {
+    return res.status(403).json({
+      success: false,
+      message: "You can only delete your own account.",
+    });
+  }
+
+  next();
+}
+
 export function requireRole(...allowedRoles) {
   return (req, res, next) => {
     if (!allowedRoles.includes(req.user.role)) {

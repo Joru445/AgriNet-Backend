@@ -6,6 +6,7 @@ import {
   listProductReviews,
   getProductReviewSummaries,
   getInquiryProductReview,
+  getProductReviewProofs,
 } from "./review.service.js";
 
 function parseLimit(query) {
@@ -145,6 +146,19 @@ export async function getInquiryProductReviewController(req, res, next) {
     res.status(200).json({
       success: true,
       data: review,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getProductReviewProofsController(req, res, next) {
+  try {
+    const proofs = await getProductReviewProofs(req.params.productId);
+
+    res.status(200).json({
+      success: true,
+      data: proofs,
     });
   } catch (error) {
     next(error);

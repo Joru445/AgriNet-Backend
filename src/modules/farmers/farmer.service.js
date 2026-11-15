@@ -31,7 +31,7 @@ function applyVisibility(data, requesterUid) {
   }
   // Geolocation is useful for discovery, but exact pickup addresses should
   // not be exposed through public profiles without explicit opt-in.
-  if (vis.location !== "public") {
+  if (vis.location !== "public" && vis.address !== "public") {
     const loc = result.location;
     const lat = Number(loc?.lat ?? loc?.latitude);
     const lng = Number(loc?.lng ?? loc?.longitude);

@@ -312,6 +312,42 @@ export async function getProductReviewSummaries(productIds) {
   return result;
 }
 
+export async function getProductReviewProofs(productId) {
+  if (!productId || typeof productId !== "string" || !productId.trim()) {
+    return {};
+  }
+
+  const snapshot = await db
+    .collection("product-reviews")
+    .where("productId", "==", productId)
+    .limit(1000)
+    .get();
+
+  const inquiryIds = [
+    ...new Set(snapshot.docs.map((doc) => doc.data().inquiryId).filter(Boolean)),
+  ];
+
+  const inquirySnapshots = await Promise.all(
+    inquiryIds.map((id) =>
+      db.collection("inquiries").doc(id).get().catch(() => null),
+    ),
+  );
+
+  const result = {};
+  inquirySnapshots.forEach((snap) => {
+    if (!snap || !snap.exists) return;
+    const data = snap.data();
+    // Only completed transactions expose their proof photo, and only when a
+    // proof was actually submitted. Access control for the endpoint itself is
+    // enforced by `authenticate` in the route layer.
+    if (data?.status === "completed" && data?.proof?.url) {
+      result[snap.id] = data.proof.url;
+    }
+  });
+
+  return result;
+}
+
 export async function getInquiryProductReview(inquiryId) {
   const snapshot = await db.collection("product-reviews").doc(inquiryId).get();
 
@@ -324,7 +360,23 @@ export async function getInquiryProductReview(inquiryId) {
 
 async function refreshFarmerRating(farmerId) {
   try {
-    const { average, count } = await getFarmerReviewSummary(farmerId);
+    // Aggregate from the source collection rather than getFarmerReviewSummary():
+    // that helper returns this function's own previous write as soon as
+    // reviewCount > 0, which froze the public farmer rating at the first review.
+    const snapshot = await db
+      .collection("reviews")
+      .where("farmerId", "==", farmerId)
+      .limit(1000)
+      .get();
+
+    let total = 0;
+    const count = snapshot.size;
+
+    snapshot.forEach((doc) => {
+      total += Number(doc.data().rating || 0);
+    });
+
+    const average = count > 0 ? Number((total / count).toFixed(1)) : 0;
 
     const updates = { rating: average, reviewCount: count };
 

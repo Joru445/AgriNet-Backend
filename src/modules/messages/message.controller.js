@@ -56,11 +56,16 @@ export async function streamMessagesController(req, res, next) {
     // Authorize before attaching the Firestore Admin SDK listener; a user may
     // only open a stream for a conversation they participate in.
     await getConversationById(req.params.conversationId, req.user.uid);
+    // Window the NEWEST messages, then return them ascending. Streaming the
+    // oldest 100 (the previous `asc` query) meant conversations with more than
+    // 100 messages never received updates for anything after message 100.
+    // Consumers keep an ascending contract: `slice(-limit)` still selects the
+    // most recent page and `hasMore` still reports older pages available.
     openRealtimeStream(req, res, (send, fail) => db.collection("messages")
       .where("conversationId", "==", req.params.conversationId)
-      .orderBy("createdAt", "asc")
+      .orderBy("createdAt", "desc")
       .limit(100)
-      .onSnapshot((snapshot) => send(snapshot.docs.map(streamMessage)), () => fail()));
+      .onSnapshot((snapshot) => send(snapshot.docs.map(streamMessage).reverse()), () => fail()));
   } catch (error) { next(error); }
 }
 

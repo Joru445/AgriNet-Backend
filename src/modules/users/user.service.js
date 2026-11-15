@@ -141,6 +141,9 @@ async function commitProfileUpdates(uid, userUpdates, farmerUpdates = null) {
 
 const PRIVATE_FIELDS = ["email", "phone", "location"];
 const DEFAULT_VISIBILITY = "private";
+// Moderation/trust fields must never leave the API boundary for any account
+// other than the profile owner, regardless of profileVisibility settings.
+const SENSITIVE_FIELDS = ["status", "suspension", "notificationPreferences"];
 
 function applyVisibility(data, requesterUid) {
   if (requesterUid && requesterUid === data.uid) return data;
@@ -153,6 +156,9 @@ function applyVisibility(data, requesterUid) {
     if (visibility === "private") {
       delete result[field];
     }
+  }
+  for (const field of SENSITIVE_FIELDS) {
+    delete result[field];
   }
   return result;
 }
@@ -168,23 +174,60 @@ export async function createUser(data) {
     throw createError("User UID is required.", 400);
   }
 
+  if (!ALLOWED_ROLES.includes(data.role)) {
+    throw createError("Invalid user role.", 400);
+  }
+
+  // Server-side validation so client checks are not the only boundary.
+  const fullname = typeof data.fullname === "string" ? data.fullname.trim() : "";
+  if (!fullname) {
+    throw createError("Full name is required.", 400);
+  }
+
+  const email = typeof data.email === "string" ? data.email.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw createError("A valid email address is required.", 400);
+  }
+
+  const phone = typeof data.phone === "string" ? data.phone.trim() : "";
+  if (!/^\+639\d{9}$/.test(phone)) {
+    throw createError("A valid Philippine phone number is required.", 400);
+  }
+
+  if (data.role === "farmer") {
+    const loc = data.location;
+    if (
+      !loc ||
+      typeof loc.lat !== "number" ||
+      typeof loc.lng !== "number" ||
+      !Number.isFinite(loc.lat) ||
+      !Number.isFinite(loc.lng) ||
+      loc.lat < -90 ||
+      loc.lat > 90 ||
+      loc.lng < -180 ||
+      loc.lng > 180
+    ) {
+      throw createError("Farmer location information is required.", 400);
+    }
+  }
+
   const userRef = db.collection("users").doc(data.uid);
   const username = assertValidUsername(data.username);
 
   const userData = {
     uid: data.uid,
 
-    fullname: data.fullname || "",
-    fullnameLower: data.fullnameLower || "",
+    fullname,
+    fullnameLower: fullname.toLowerCase(),
     username,
     usernameLower: username,
-    email: data.email || "",
+    email,
     role: data.role,
 
     profilePicture: data.profilePicture || "",
     profilePictureId: data.profilePictureId || "",
 
-    phone: data.phone || "",
+    phone,
     bio: "",
 
     location: data.location || null,
@@ -199,10 +242,6 @@ export async function createUser(data) {
     createdAt: new Date(),
     updatedAt: new Date(),
   };
-
-  if (!ALLOWED_ROLES.includes(userData.role)) {
-    throw createError("Invalid user role.", 400);
-  }
 
   await db.runTransaction(async (transaction) => {
     const [existingUser, existingUsername] = await Promise.all([

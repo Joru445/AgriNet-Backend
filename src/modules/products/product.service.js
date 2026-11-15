@@ -127,6 +127,7 @@ function serializeTimestamp(ts) {
 
 function formatFarmer(farmer) {
   if (!farmer) return null;
+  const vis = farmer.profileVisibility || {};
   return {
     uid: farmer.uid,
     fullname: farmer.fullname || "",
@@ -138,8 +139,8 @@ function formatFarmer(farmer) {
         const lat = Number(farmer.location.lat ?? farmer.location.latitude);
         const lng = Number(farmer.location.lng ?? farmer.location.longitude);
         return {
-          ...(Number.isFinite(lat) ? { lat: Math.round(lat * 100) / 100 } : {}),
-          ...(Number.isFinite(lng) ? { lng: Math.round(lng * 100) / 100 } : {}),
+          ...(Number.isFinite(lat) ? { lat: (vis.location === "public" || vis.address === "public") ? lat : Math.round(lat * 100) / 100 } : {}),
+          ...(Number.isFinite(lng) ? { lng: (vis.location === "public" || vis.address === "public") ? lng : Math.round(lng * 100) / 100 } : {}),
           ...(farmer.location.city ? { city: farmer.location.city } : {}),
           ...(farmer.location.province ? { province: farmer.location.province } : {}),
         };
@@ -162,6 +163,7 @@ const ALLOWED_CATEGORIES = [
   "root-crops",
   "herbs",
   "meats",
+  "others",
 ];
 
 const ALLOWED_SELLING_MODES = ["available", "preorder"];
@@ -700,15 +702,28 @@ export async function updateProduct(productId, farmerId, data) {
     }
   }
 
+  // Resolve the current listing first: several validations below need it, and
+  // the expiry logic must distinguish "duration unchanged" from "duration set".
+  const currentProduct = await verifyProductOwnership(productId, farmerId);
+
   if (fields.durationHours !== undefined) {
     const duration = parseDuration(fields.durationHours);
+
+    // Preserve the original expiry when the farmer is only editing other
+    // fields. The edit form always echoes the stored duration, so treating
+    // every update as a new duration silently renewed every listing.
+    const unchangedDuration =
+      duration.durationHours != null &&
+      Number(currentProduct.durationHours ?? -1) === Number(duration.durationHours);
+
     fields.durationHours = duration.durationHours;
-    fields.expiresAt = duration.expiresAt;
+    fields.expiresAt = unchangedDuration
+      ? currentProduct.expiresAt
+      : duration.expiresAt;
   }
 
   // Validate the effective pre-order configuration with the existing listing.
   // Partial edits must not erase capacity or silently alter accepted orders.
-  const currentProduct = await verifyProductOwnership(productId, farmerId);
   const finalMode = fields.sellingMode ?? currentProduct.sellingMode ?? "available";
   if (finalMode === "preorder") {
     const policy = fields.preorderPolicy ?? currentProduct.preorderPolicy ?? "scheduled_batch";

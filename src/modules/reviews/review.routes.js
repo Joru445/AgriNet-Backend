@@ -13,6 +13,7 @@ import {
   listProductReviewsController,
   getProductReviewSummariesController,
   getInquiryProductReviewController,
+  getProductReviewProofsController,
 } from "./review.controller.js";
 
 const router = Router();
@@ -57,5 +58,13 @@ router.get("/products/:productId", listProductReviewsController);
 
 router.get("/inquiries/:inquiryId/farmer", getInquiryFarmerReviewController);
 router.get("/inquiries/:inquiryId/product", getInquiryProductReviewController);
+
+router.get(
+  "/products/:productId/proofs",
+  authenticate,
+  requireActiveAccount,
+  rateLimit({ max: env.rateLimit.max }),
+  getProductReviewProofsController,
+);
 
 export default router;

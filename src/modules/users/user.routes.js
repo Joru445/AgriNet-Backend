@@ -5,6 +5,7 @@ import {
   requireActiveAccount,
   requireRole,
   requireSelf,
+  requireSelfOrAdmin,
 } from "../../middleware/authorization.middleware.js";
 import { rateLimit } from "../../middleware/rate-limit.middleware.js";
 import { env } from "../../config/env.js";
@@ -160,7 +161,8 @@ router.delete(
   "/:uid",
   authenticate,
   requireActiveAccount,
-  requireSelf,
+  requireSelfOrAdmin,
+  rateLimit({ max: env.rateLimit.destructiveMax }),
   deleteUserProfileController,
 );
 

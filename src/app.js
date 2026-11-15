@@ -24,6 +24,7 @@ import favoriteRoutes from "./modules/favorites/favorite.routes.js";
 import groupRoutes from "./modules/groups/group.routes.js";
 import sessionRoutes from "./modules/sessions/session.routes.js";
 
+import { rateLimit } from "./middleware/rate-limit.middleware.js";
 import { notFound } from "./middleware/not-found.middleware.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 
@@ -82,7 +83,7 @@ app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/webauthn", webauthnRoutes);
 
 // ── Application resources (v1 only) ─────────────────────────────
-app.use("/api/v1/admin", adminRoutes);
+app.use("/api/v1/admin", rateLimit({ max: env.rateLimit.max }), adminRoutes);
 app.use("/api/v1/me/sessions", sessionRoutes);
 app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/products", productRoutes);
