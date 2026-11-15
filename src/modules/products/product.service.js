@@ -197,6 +197,43 @@ export function parseMarketplaceFilters(query) {
     }
   }
 
+  // minPrice / maxPrice — range filters (applied in-memory; Firestore
+  // cannot combine a range with an orderBy on a different field).
+  if (query.minPrice !== undefined && query.minPrice !== "") {
+    const v = Number(query.minPrice);
+    if (Number.isFinite(v) && v >= 0) filters.minPrice = v;
+  }
+  if (query.maxPrice !== undefined && query.maxPrice !== "") {
+    const v = Number(query.maxPrice);
+    if (Number.isFinite(v) && v >= 0) filters.maxPrice = v;
+  }
+
+  // rating — minimum average rating (in-memory range).
+  if (query.rating !== undefined && query.rating !== "") {
+    const v = Number(query.rating);
+    if (Number.isFinite(v) && v >= 0 && v <= 5) filters.rating = v;
+  }
+
+  // search — case-insensitive substring (in-memory; Firestore has no FTS).
+  if (query.search && typeof query.search === "string") {
+    const s = query.search.trim().slice(0, 120);
+    if (s) filters.search = s;
+  }
+
+  // location — distance filter (in-memory; needs lat/lng + maxDistance).
+  if (query.lat !== undefined && query.lng !== undefined) {
+    const lat = Number(query.lat);
+    const lng = Number(query.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      filters.lat = lat;
+      filters.lng = lng;
+      if (query.maxDistance !== undefined) {
+        const d = Number(query.maxDistance);
+        if (Number.isFinite(d) && d > 0) filters.maxDistance = d;
+      }
+    }
+  }
+
   // farmerId — equality filter (used by admin/product management)
   if (query.farmerId && typeof query.farmerId === "string") {
     filters.farmerId = query.farmerId;
@@ -220,13 +257,12 @@ export function parseMarketplaceFilters(query) {
 export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cursor = null, filters = {} } = {}) {
   const effectiveLimit = Math.min(Math.max(1, pageSize), MAX_PAGE_SIZE);
 
-  if (cursor && !decodeCursor(cursor)) {
+  const decoded = cursor ? decodeCursor(cursor) : null;
+  if (cursor && !decoded) {
     throw createError("Invalid cursor.", 400);
   }
 
-  const decoded = decodeCursor(cursor);
-
-  // Resolve group membership filter: get approved member farmerIds for the group
+  // Resolve group membership filter: get approved member farmerIds for the group.
   let groupFarmerIds = null;
   if (filters.groupId) {
     const membershipSnap = await db
@@ -247,97 +283,224 @@ export async function getMarketplaceProducts({ pageSize = DEFAULT_PAGE_SIZE, cur
   }
 
   const sort = filters.sort || "relevant";
-  const sortField = sort === "price-low" || sort === "price-high" ? "price" : sort === "rating" ? "ratingSummary.average" : "createdAt";
+  const sortField =
+    sort === "price-low" || sort === "price-high"
+      ? "price"
+      : sort === "rating"
+        ? "ratingSummary.average"
+        : "createdAt";
   const sortDirection = sort === "price-low" ? "asc" : "desc";
 
-  // Build the Firestore query with equality filters BEFORE ordering.
-  // Firestore allows equality filters on any field alongside an orderBy
-  // as long as the filtered field is not part of a range filter.
+  // Equality filters that Firestore can apply natively alongside the orderBy.
   let ref = db.collection("products");
-
-  // Apply equality filters (these work with any orderBy)
-  if (filters.category !== undefined) {
+  if (filters.category) {
     ref = ref.where("category", "==", filters.category);
   }
   if (filters.available !== undefined) {
     ref = ref.where("available", "==", filters.available);
   }
-  if (filters.sellingMode !== undefined) {
+  if (filters.sellingMode) {
     ref = ref.where("sellingMode", "==", filters.sellingMode);
   }
-  if (filters.farmerId !== undefined) {
+  if (filters.farmerId) {
     ref = ref.where("farmerId", "==", filters.farmerId);
   }
-  // For >30 approved members Firestore requires partitioned IN queries.
-  // Merge document snapshots BEFORE pagination; otherwise legitimate products
-  // disappear from pages and cursors no longer refer to the full result set.
+
   const baseRef = ref;
-  const chunks = groupFarmerIds
-    ? Array.from({ length: Math.ceil(groupFarmerIds.length / 30) }, (_, i) =>
-        groupFarmerIds.slice(i * 30, (i + 1) * 30))
-    : [null];
-  const snapshots = await Promise.all(chunks.map(async (chunk) => {
-    let q = baseRef;
-    if (chunk) q = q.where("farmerId", "in", chunk);
-    q = q.orderBy(sortField, sortDirection).orderBy("__name__");
-    if (decoded) q = q.startAfter(sortField === "createdAt" ? new Date(decoded.createdAtMs) : decoded.createdAtMs, decoded.docId);
-    return q.limit(effectiveLimit + 1).get();
-  }));
-  const allDocs = snapshots.flatMap((s) => s.docs).sort((a, b) => {
-    const aValue = sortField === "createdAt" ? (serializeTimestamp(a.data().createdAt) ?? 0) : sortField === "price" ? Number(a.data().price ?? 0) : Number(a.data().ratingSummary?.average ?? 0);
-    const bValue = sortField === "createdAt" ? (serializeTimestamp(b.data().createdAt) ?? 0) : sortField === "price" ? Number(b.data().price ?? 0) : Number(b.data().ratingSummary?.average ?? 0);
-    const delta = sortDirection === "asc" ? aValue - bValue : bValue - aValue;
-    return delta || a.id.localeCompare(b.id);
-  });
-  const hasMore = allDocs.length > effectiveLimit;
-  const pageDocs = allDocs.slice(0, effectiveLimit);
-  let products = pageDocs.filter((d) => !d.data().archivedAt)
-    .map((d) => ({ id: d.id, ...d.data() }));
 
-  const farmerIds = [
-    ...new Set(products.map((p) => p.farmerId).filter(Boolean)),
-  ];
-  const farmerMap = await getFarmersByIds(farmerIds);
+  // In-memory filter helpers. These dimensions cannot be expressed as
+  // Firestore queries without breaking the chosen sort/pagination, so they
+  // are applied after fetching. The fetch loop keeps going until a full page
+  // of matching products is collected or the collection is exhausted.
+  function toMillis(ts) {
+    if (!ts) return NaN;
+    if (typeof ts.toMillis === "function") return ts.toMillis();
+    if (ts.seconds != null) return ts.seconds * 1000;
+    if (ts._seconds != null) return ts._seconds * 1000;
+    const d = new Date(ts);
+    return isNaN(d.getTime()) ? NaN : d.getTime();
+  }
 
-  const staleProductIds = products
-    .filter((p) => !p.ratingSummary || p.ratingSummary.count === 0)
-    .map((p) => p.id);
+  function isExpired(p) {
+    const t = toMillis(p.expiresAt);
+    return Number.isFinite(t) && t > 0 && Date.now() >= t;
+  }
+
+  function isAvailable(p) {
+    if (p.available === false) return false;
+    if (p.sellingMode !== "preorder" && Number(p.stock ?? 0) <= 0) return false;
+    if (isExpired(p)) return false;
+    return true;
+  }
+
+  function distanceKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function passesInMemory(p, farmer) {
+    if (p.archivedAt) return false;
+    if (!filters.showUnavailable && !isAvailable(p)) return false;
+    const price = Number(p.price || 0);
+    if (filters.minPrice != null && price < filters.minPrice) return false;
+    if (filters.maxPrice != null && price > filters.maxPrice) return false;
+    if (filters.rating) {
+      const r = Number(p.productRating ?? p.ratingSummary?.average ?? 0);
+      if (r < filters.rating) return false;
+    }
+    if (filters.search) {
+      const s = String(filters.search).toLowerCase();
+      const hay = [p.name, p.category, farmer?.fullname, farmer?.username, farmer?.storeName]
+        .map((x) => String(x || "").toLowerCase())
+        .join(" ");
+      if (!hay.includes(s)) return false;
+    }
+    if (filters.lat != null && filters.lng != null && filters.maxDistance) {
+      const loc = p.farmer?.location || farmer?.location;
+      const lat = Number(loc?.lat ?? loc?.latitude);
+      const lng = Number(loc?.lng ?? loc?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        if (distanceKm(filters.lat, filters.lng, lat, lng) > filters.maxDistance) return false;
+      }
+    }
+    return true;
+  }
+
+  const CHUNK = 50;
+  const MAX_CHUNKS = 4;
+
+  const collected = []; // { doc, data, farmer }
+  let chunkCursor = decoded;
+  let exhausted = false;
+
+  for (let i = 0; i < MAX_CHUNKS && collected.length < effectiveLimit && !exhausted; i++) {
+    const chunks = groupFarmerIds
+      ? Array.from({ length: Math.ceil(groupFarmerIds.length / 30) }, (_, k) =>
+          groupFarmerIds.slice(k * 30, (k + 1) * 30),
+        )
+      : [null];
+
+    const snapshots = await Promise.all(
+      chunks.map(async (chunk) => {
+        let q = baseRef;
+        if (chunk) q = q.where("farmerId", "in", chunk);
+        q = q.orderBy(sortField, sortDirection).orderBy("__name__");
+        if (chunkCursor) {
+          q = q.startAfter(
+            sortField === "createdAt"
+              ? new Date(chunkCursor.createdAtMs)
+              : chunkCursor.createdAtMs,
+            chunkCursor.docId,
+          );
+        }
+        return q.limit(CHUNK + 1).get();
+      }),
+    );
+
+    const allDocs = snapshots.flatMap((s) => s.docs).sort((a, b) => {
+      const av =
+        sortField === "createdAt"
+          ? (serializeTimestamp(a.data().createdAt) ?? 0)
+          : sortField === "price"
+            ? Number(a.data().price ?? 0)
+            : Number(a.data().ratingSummary?.average ?? 0);
+      const bv =
+        sortField === "createdAt"
+          ? (serializeTimestamp(b.data().createdAt) ?? 0)
+          : sortField === "price"
+            ? Number(b.data().price ?? 0)
+            : Number(b.data().ratingSummary?.average ?? 0);
+      const delta = sortDirection === "asc" ? av - bv : bv - av;
+      return delta || a.id.localeCompare(b.id);
+    });
+
+    if (allDocs.length === 0) {
+      exhausted = true;
+      break;
+    }
+
+    const hasMoreInChunk = allDocs.length > CHUNK;
+    const pageDocs = allDocs.slice(0, CHUNK);
+
+    const farmerIds = [...new Set(pageDocs.map((d) => d.data().farmerId).filter(Boolean))];
+    const farmerMap = await getFarmersByIds(farmerIds);
+
+    for (const doc of pageDocs) {
+      const data = doc.data();
+      const farmer = farmerMap.get(data.farmerId);
+      if (!passesInMemory(data, farmer)) continue;
+      collected.push({ doc, data, farmer });
+      if (collected.length >= effectiveLimit) break;
+    }
+
+    const lastDoc = pageDocs.at(-1);
+    if (lastDoc) {
+      const lastData = lastDoc.data();
+      const cursorValue =
+        sortField === "createdAt"
+          ? serializeTimestamp(lastData.createdAt)
+          : sortField === "price"
+            ? Number(lastData.price ?? 0)
+            : Number(lastData.ratingSummary?.average ?? 0);
+      chunkCursor = { createdAtMs: cursorValue, docId: lastDoc.id };
+    }
+    if (!hasMoreInChunk) exhausted = true;
+  }
+
+  const pageCollected = collected.slice(0, effectiveLimit);
+  const moreAvailable = !exhausted && collected.length >= effectiveLimit;
+
+const staleProductIds = pageCollected
+    .filter((e) => !e.data.ratingSummary || e.data.ratingSummary.count === 0)
+    .map((e) => e.doc.id);
   const liveRatingMap = await getProductReviewSummaries(staleProductIds);
 
-  const enriched = products.map((product) => {
-    const farmer = farmerMap.get(product.farmerId);
-    const liveRating = liveRatingMap.get(product.id);
+  const enriched = pageCollected.map(({ doc, data, farmer }) => {
+    const liveRating = liveRatingMap.get(doc.id);
     const rating =
       liveRating && liveRating.count > 0
         ? liveRating
-        : product.ratingSummary?.count > 0
-          ? product.ratingSummary
+        : data.ratingSummary?.count > 0
+          ? data.ratingSummary
           : {};
 
     return {
-      ...product,
-      createdAt: serializeTimestamp(product.createdAt),
-      expiresAt: serializeTimestamp(product.expiresAt),
-      expectedAvailableDate: serializeTimestamp(product.expectedAvailableDate),
-      preOrderDeadline: serializeTimestamp(product.preOrderDeadline),
+      id: doc.id,
+      ...data,
+      createdAt: serializeTimestamp(data.createdAt),
+      expiresAt: serializeTimestamp(data.expiresAt),
+      expectedAvailableDate: serializeTimestamp(data.expectedAvailableDate),
+      preOrderDeadline: serializeTimestamp(data.preOrderDeadline),
       farmer: formatFarmer(farmer),
-      productRating: Number(rating.average ?? product.productRating ?? 0),
-      reviewCount: Number(rating.count ?? product.reviewCount ?? 0),
+      productRating: Number(rating.average ?? data.productRating ?? 0),
+      reviewCount: Number(rating.count ?? data.reviewCount ?? 0),
     };
   });
 
-  const lastDoc = pageDocs.at(-1);
   let nextCursor = null;
-  if (lastDoc && hasMore) {
-    const lastData = lastDoc.data();
-    const cursorValue = sortField === "createdAt" ? serializeTimestamp(lastData.createdAt) : sortField === "price" ? Number(lastData.price ?? 0) : Number(lastData.ratingSummary?.average ?? 0);
-    nextCursor = encodeCursor(cursorValue, lastDoc.id);
+  if (pageCollected.length > 0 && moreAvailable) {
+    const last = pageCollected[pageCollected.length - 1].doc;
+    const lastData = last.data();
+    const cursorValue =
+      sortField === "createdAt"
+        ? serializeTimestamp(lastData.createdAt)
+        : sortField === "price"
+          ? Number(lastData.price ?? 0)
+          : Number(lastData.ratingSummary?.average ?? 0);
+    nextCursor = encodeCursor(cursorValue, last.id);
   }
 
   return {
     products: enriched,
     cursor: nextCursor,
-    hasMore,
+    hasMore: moreAvailable,
   };
 }
 
